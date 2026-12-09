@@ -294,6 +294,42 @@ class PixivProvider:
             raise ArtworkNotFoundError("作品不存在或不可见")
         return parse_artwork(illust)
 
+    async def get_recommended_artworks(self, limit: int = 30) -> list[Artwork]:
+        """读取一批 Pixiv 推荐作品；不完整元数据会被跳过。"""
+
+        api = await self._get_api()
+        try:
+            response = await asyncio.wait_for(
+                api.illust_recommended(),
+                timeout=self.timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise ProviderError("Pixiv 推荐作品请求超时") from exc
+        except Exception as exc:
+            raise ProviderError("Pixiv 推荐作品请求失败") from exc
+        if not isinstance(response, dict) or response.get("error"):
+            raise ProviderError("Pixiv 推荐作品返回格式异常")
+        raw_illusts = response.get("illusts")
+        if not isinstance(raw_illusts, list):
+            raise ProviderError("Pixiv 推荐作品列表格式异常")
+
+        artworks: list[Artwork] = []
+        seen_ids: set[int] = set()
+        for raw in raw_illusts:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                artwork = parse_artwork(raw)
+            except MetadataError:
+                continue
+            if artwork.illust_id in seen_ids:
+                continue
+            seen_ids.add(artwork.illust_id)
+            artworks.append(artwork)
+            if len(artworks) >= max(1, min(int(limit), 30)):
+                break
+        return artworks
+
     async def _get_artist_profile(self, api: Any, artist_id: int) -> ArtistProfile:
         try:
             response = await asyncio.wait_for(

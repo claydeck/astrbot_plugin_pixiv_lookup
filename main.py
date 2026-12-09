@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
 DEFAULT_HELP_COMMAND = "phelp"
+RESERVED_COMMANDS = frozenset({DEFAULT_HELP_COMMAND, "p"})
 DEFAULT_ARTIST_MAX_RESULTS = 10
 MAX_ARTIST_MAX_RESULTS = 20
 TEMP_ARTWORK_COMMAND = "pixiv_lookup_internal_pi_12"
@@ -94,6 +96,20 @@ def normalize_command_name(raw: object) -> str:
     if not COMMAND_PATTERN.fullmatch(value):
         raise ValueError("命令只能是 1-32 个不含空格和斜杠的字符")
     return value
+
+
+def parse_random_count(raw: str) -> int:
+    """解析 `/p [数量]`，单次最多随机发送 10 张。"""
+
+    args = raw.split()
+    if not args:
+        return 1
+    if len(args) != 1 or not args[0].isdigit():
+        raise ValueError("用法：/p [数量]，数量范围为 1-10。")
+    count = int(args[0])
+    if not 1 <= count <= 10:
+        raise ValueError("随机取图数量范围为 1-10。")
+    return count
 
 
 def parse_command_args(raw: str) -> tuple[int, int]:
@@ -368,11 +384,12 @@ class PixivLookupPlugin(Star):
         tag_command = self._configured_command("tag_command_name", DEFAULT_TAG_COMMAND)
         configured = [artwork_command, artist_command, tag_command]
         defaults = [DEFAULT_COMMAND, DEFAULT_ARTIST_COMMAND, DEFAULT_TAG_COMMAND]
+        reserved_commands = {item.casefold() for item in RESERVED_COMMANDS}
         for index, command in enumerate(configured):
-            if command.casefold() != DEFAULT_HELP_COMMAND.casefold():
+            if command.casefold() not in reserved_commands:
                 continue
             logger.error(
-                f"[PixivLookup] /{command} 是保留的帮助命令，"
+                f"[PixivLookup] /{command} 是固定保留命令，"
                 f"已恢复 /{defaults[index]}"
             )
             if self.file_logs:
@@ -545,12 +562,15 @@ class PixivLookupPlugin(Star):
         )
         return (
             f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助\n\n"
-            f"1. 作品 ID 查询\n"
+            f"1. 随机推荐\n"
+            f"格式：/p [数量]（范围 1-10，省略时随机发送 1 张）\n"
+            f"说明：从 Pixiv 推荐作品中随机挑选；分级规则、发送方式和敏感消息撤回沿用插件配置。\n\n"
+            f"2. 作品 ID 查询\n"
             f"格式：{artwork} <作品ID> [图片页码]\n"
             f"说明：图片页码从 1 开始，省略时返回第 1 幅。\n"
             f"示例：{artwork} 12345678\n"
             f"      {artwork} 12345678 2\n\n"
-            f"2. 画师查询\n"
+            f"3. 画师查询\n"
             f"格式：{artist} <画师ID> [数量或排名] [1|0]\n"
             f"      {artist} <画师ID> latest [数量]\n"
             f"      {artist} <画师ID> pick <排名>\n"
@@ -558,7 +578,7 @@ class PixivLookupPlugin(Star):
             f"0/pick 返回第 N 个最新作品，不受批量上限限制。省略参数时返回最新 1 个。\n"
             f"示例：{artist} 123456 5 1\n"
             f"      {artist} 123456 pick 13\n\n"
-            f"3. 标签查询\n"
+            f"4. 标签查询\n"
             f"格式：{tag} <标签...> [数量或排名] [1|0] [搜索页]\n"
             f"说明：标签可用空格、中英文逗号分隔；普通标签必须包含，+标签为可选，"
             f"-标签会被排除。0/pick 返回当前搜索页第 N 项，1/latest 返回前 N 项"
@@ -571,7 +591,7 @@ class PixivLookupPlugin(Star):
             f"      {tag} 黑发 2 2（按默认 pick 查询第 2 页第 2 项）\n"
             f"提示：标签或画师查询遇到多图作品时只发送首图，其他图片使用 "
             f"{artwork} <作品ID> <图片页码> 查询。\n\n"
-            f"4. 查看本帮助\n"
+            f"5. 查看本帮助\n"
             f"格式：{help_command}\n\n"
             "R18/R18G、AI、图片尺寸和发送方式由插件配置页控制。"
         )
@@ -582,6 +602,144 @@ class PixivLookupPlugin(Star):
 
         event.stop_event()
         yield event.plain_result(self._help_text())
+
+    @filter.command("p")
+    async def pixiv_random(
+        self,
+        event: AstrMessageEvent,
+        query: GreedyStr = GreedyStr,
+    ):
+        """从 Pixiv 推荐作品中随机取图。用法：/p [数量]"""
+
+        event.stop_event()
+        raw_query = "" if query is GreedyStr else str(query or "")
+        try:
+            count = parse_random_count(raw_query)
+        except ValueError as exc:
+            yield event.plain_result(str(exc))
+            return
+        if self.provider is None or self.image_proxy is None:
+            yield event.plain_result("插件尚未完成初始化，请稍后重试。")
+            return
+        if not self._cfg_str("pixiv_refresh_token"):
+            yield event.plain_result("随机取图需要配置 Pixiv Token。")
+            return
+
+        try:
+            candidates = await self.provider.get_recommended_artworks(limit=30)
+        except ConfigurationError:
+            yield event.plain_result("Pixiv 尚未配置完成，请检查 refresh token 和 API 代理。")
+            return
+        except ProviderError as exc:
+            if self.file_logs:
+                self.file_logs.warning(
+                    "random_recommendation_failed",
+                    error_type=type(exc).__name__,
+                )
+            yield event.plain_result("Pixiv 推荐作品请求失败，请检查网络或稍后重试。")
+            return
+        except Exception as exc:
+            logger.error(
+                f"[PixivLookup] 随机推荐请求发生未预期错误: "
+                f"error_type={type(exc).__name__}"
+            )
+            yield event.plain_result("随机取图暂时失败，请查看插件日志。")
+            return
+
+        random.shuffle(candidates)
+        safe_items: list[ArtworkMessageItem] = []
+        sensitive_items: list[ArtworkMessageItem] = []
+        blocked = 0
+        download_failed = 0
+        metadata_failed = 0
+        for artwork in candidates:
+            if artwork.artwork_type.casefold() == "manga":
+                continue
+            if self._rejection_reason(artwork):
+                blocked += 1
+                continue
+            try:
+                image = await self.image_proxy.fetch(
+                    artwork.pages[0],
+                    self._cfg_str("image_size", "large"),
+                )
+            except (ImageDownloadError, MetadataError):
+                download_failed += 1
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "[PixivLookup] 随机作品图片下载失败: "
+                    f"illust_id={artwork.illust_id} error_type={type(exc).__name__}"
+                )
+                download_failed += 1
+                continue
+
+            item = ArtworkMessageItem(
+                info_text=format_artwork_info(artwork, 1, image.quality),
+                page_text=(
+                    f"Pixiv 随机推荐：作品 {artwork.illust_id}，"
+                    f"第 1/{artwork.page_count} 幅"
+                ),
+                image=image,
+            )
+            if artwork.rating in {Rating.R18, Rating.R18G}:
+                sensitive_items.append(item)
+            else:
+                safe_items.append(item)
+            if len(safe_items) + len(sensitive_items) >= count:
+                break
+
+        sent = 0
+        problems: list[str] = []
+        as_forward = self._cfg_bool("send_as_forward", True)
+        for label, items, sensitive in (
+            ("全年龄随机作品", safe_items, False),
+            ("敏感随机作品", sensitive_items, True),
+        ):
+            if not items:
+                continue
+            try:
+                message_ids = await self.sender.send_artworks(
+                    event,
+                    f"Pixiv 随机推荐 · {label}",
+                    items,
+                    as_forward=as_forward,
+                )
+                sent += len(items)
+            except BatchMessageSendError as exc:
+                sent += len(exc.message_ids)
+                if sensitive and exc.message_ids:
+                    await self._schedule_recalls(event, exc.message_ids)
+                self._log_batch_send_failure("random", label, exc)
+                problems.append(
+                    self._batch_send_failure_text(
+                        label,
+                        exc.message_ids,
+                        sensitive=sensitive,
+                    )
+                )
+                message_ids = exc.message_ids
+            except MessageSendError:
+                problems.append(f"{label}发送失败或状态未知")
+                continue
+            if sensitive and message_ids:
+                await self._schedule_recalls(event, message_ids)
+
+        skipped = []
+        if blocked:
+            skipped.append(f"分级规则跳过 {blocked} 张")
+        if download_failed:
+            skipped.append(f"图片下载失败 {download_failed} 张")
+        if len(safe_items) + len(sensitive_items) < count and not skipped:
+            metadata_failed = max(0, count - len(safe_items) - len(sensitive_items))
+            if metadata_failed:
+                skipped.append("推荐列表中可发送作品不足")
+        summary = f"随机推荐请求 {count} 张，已确认发送 {sent} 张。"
+        if skipped:
+            summary += " " + "；".join(skipped) + "。"
+        if problems:
+            summary += " " + "；".join(problems)
+        yield event.plain_result(summary)
 
     @filter.command("pi")
     async def pixiv_lookup(

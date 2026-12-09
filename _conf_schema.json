@@ -2,7 +2,7 @@
   "global_settings": {
     "description": "全局内容与发送设置",
     "type": "object",
-    "hint": "这些选项同时影响 /pi、/pa 和 /pt，包括敏感内容、图片质量、发送方式、图片反代、超时和日志清理。",
+    "hint": "这些选项同时影响 /p、/pi、/pa 和 /pt，包括敏感内容、图片质量、发送方式、图片反代、超时和日志清理。",
     "items": {
       "r18_enabled": {
         "description": "允许发送 R18 作品",
@@ -88,7 +88,7 @@
         "description": "作品 ID 查询命令",
         "type": "string",
         "default": "pi",
-        "hint": "可填写 pi 或 /pi，不允许空格和额外斜杠。保存后 AstrBot 会热重载插件并注册新命令。"
+        "hint": "可填写 pi 或 /pi，不允许空格和额外斜杠，也不能使用固定命令 p 或 phelp。保存后 AstrBot 会热重载插件并注册新命令。"
       }
     }
   },
@@ -101,7 +101,7 @@
         "description": "画师查询命令",
         "type": "string",
         "default": "pa",
-        "hint": "可填写 pa 或 /pa，不能与作品 ID 查询命令或标签查询命令同名。"
+        "hint": "可填写 pa 或 /pa，不能使用固定命令 p、phelp，也不能与其他查询命令同名。"
       },
       "artist_max_results": {
         "description": "画师查询单次返回上限",
@@ -121,7 +121,7 @@
         "description": "标签查询命令",
         "type": "string",
         "default": "pt",
-        "hint": "可填写 pt 或 /pt，不能与作品 ID 查询命令或画师查询命令同名。"
+        "hint": "可填写 pt 或 /pt，不能使用固定命令 p、phelp，也不能与其他查询命令同名。"
       },
       "tag_search_target": {
         "description": "标签搜索范围",
