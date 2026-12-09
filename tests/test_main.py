@@ -222,14 +222,14 @@ def test_grouped_config_is_read_and_legacy_flat_config_is_migrated():
     assert migrated._cfg_bool("image_proxy_enabled", True) is True
 
 
-def test_v12_version_metadata_and_readme_notice_are_synchronized():
+def test_v121_version_metadata_and_readme_notice_are_synchronized():
     root = Path(__file__).resolve().parents[1]
     metadata = (root / "metadata.yaml").read_text(encoding="utf-8")
     project = (root / "pyproject.toml").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")
-    assert "version: v1.2.0" in metadata
-    assert 'version = "1.2.0"' in project
-    assert "## v1.2.0 更新内容（2026-08-08）" in readme[:1200]
+    assert "version: v1.2.1" in metadata
+    assert 'version = "1.2.1"' in project
+    assert "## v1.2.1 更新内容（2026-12-09）" in readme[:1200]
     assert "Pixiv 查询" in metadata
     assert "/pa" in readme[:1000]
     assert "/pt" in readme[:1600]
@@ -493,7 +493,7 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert event.stopped
     assert len(results) == 1
     help_text = results[0]
-    assert "Pixiv 查询 v1.2.0 指令帮助" in help_text
+    assert "Pixiv 查询 v1.2.1 指令帮助" in help_text
     assert "/pixiv <作品ID> [图片页码]" in help_text
     assert "/artist <画师ID> [数量或排名] [1|0]" in help_text
     assert "当前上限为 15" in help_text
