@@ -1,5 +1,6 @@
 """Online Pixiv Chinese/English tag dictionary with a durable local cache."""
 from __future__ import annotations
+
 import asyncio
 import os
 import sqlite3
@@ -7,7 +8,9 @@ import tempfile
 import time
 import unicodedata
 from pathlib import Path
+
 import aiohttp
+
 from .tag_search import BuiltinTagAliasProvider
 
 DICTIONARY_URL = "https://raw.githubusercontent.com/ffdkj/Pixiv_Tag-Chinese-English-Translation-Table/main/tag.sqlite"
@@ -85,16 +88,18 @@ class OnlineTagAliasProvider:
         temp_path = Path(temp_name)
         try:
             timeout = aiohttp.ClientTimeout(total=60)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(DICTIONARY_URL) as response:
-                    response.raise_for_status()
-                    total = 0
-                    with temp_path.open("wb") as handle:
-                        async for chunk in response.content.iter_chunked(256 * 1024):
-                            total += len(chunk)
-                            if total > MAX_DATABASE_BYTES:
-                                raise ValueError("在线标签词典超过大小限制")
-                            handle.write(chunk)
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.get(DICTIONARY_URL) as response,
+            ):
+                response.raise_for_status()
+                total = 0
+                with temp_path.open("wb") as handle:
+                    async for chunk in response.content.iter_chunked(256 * 1024):
+                        total += len(chunk)
+                        if total > MAX_DATABASE_BYTES:
+                            raise ValueError("在线标签词典超过大小限制")
+                        handle.write(chunk)
             aliases = await asyncio.to_thread(_read_sqlite_dictionary, temp_path)
             os.replace(temp_path, self.cache_path)
             self._aliases = aliases

@@ -101,13 +101,19 @@ def test_config_schema_has_required_defaults_and_ranges():
         "artwork_query",
         "artist_query",
         "tag_query",
+        "session_policies",
     ]
     global_items = schema["global_settings"]["items"]
     connection_items = schema["pixiv_connection"]["items"]
     artwork_items = schema["artwork_query"]["items"]
     artist_items = schema["artist_query"]["items"]
     tag_items = schema["tag_query"]["items"]
-    assert all(group["type"] == "object" for group in schema.values())
+    assert all(
+        group["type"] == "object"
+        for name, group in schema.items()
+        if name != "session_policies"
+    )
+    assert schema["session_policies"]["type"] == "template_list"
     assert list(global_items) == [
         "r18_enabled",
         "r18g_enabled",
@@ -117,6 +123,9 @@ def test_config_schema_has_required_defaults_and_ranges():
         "primary_image_proxy",
         "request_timeout",
         "log_retention_days",
+        "recall_enabled",
+        "global_safety_terms",
+        "keyword_match_mode",
     ]
     assert list(artist_items) == ["artist_command_name", "artist_max_results"]
     assert list(tag_items) == [
@@ -444,8 +453,9 @@ class FakeRecall:
 class FakeEvent:
     bot = object()
 
-    def __init__(self):
+    def __init__(self, umo="onebot:GroupMessage:default"):
         self.stopped = False
+        self.unified_msg_origin = umo
 
     def stop_event(self):
         self.stopped = True
@@ -573,7 +583,7 @@ async def test_single_blocked_artist_work_still_returns_artist_profile(query, qu
     assert len(results) == 1
     assert "画师：画师（ID 42，账号 artist）" in results[0]
     assert query_text in results[0]
-    assert "因分级设置跳过：150（R-18）" in results[0]
+    assert "因分级或屏蔽词设置跳过：150（R-18）" in results[0]
     assert proxy.calls == []
     assert plugin.sender.batch_calls == []
 
@@ -741,7 +751,7 @@ async def test_tag_lookup_all_blocked_returns_tag_summary_without_image():
     assert "标签：黑发" in results[0]
     assert "实际搜索词：黒髪" in results[0]
     assert "标签查询提示" in results[0]
-    assert "因分级设置跳过：702（R-18）" in results[0]
+    assert "因分级或屏蔽词设置跳过：702（R-18）" in results[0]
     assert plugin.image_proxy.calls == []
     assert plugin.sender.batch_calls == []
 

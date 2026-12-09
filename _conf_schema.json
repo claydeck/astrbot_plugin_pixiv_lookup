@@ -2,7 +2,7 @@
   "global_settings": {
     "description": "全局内容与发送设置",
     "type": "object",
-    "hint": "这些选项同时影响 /p、/pi、/pa 和 /pt，包括敏感内容、图片质量、发送方式、图片反代、超时和日志清理。",
+    "hint": "全局默认同时影响 /p、/pi、/pa 和 /pt；UMO 会话策略可覆盖内容分级、撤回和屏蔽词规则。",
     "items": {
       "r18_enabled": {
         "description": "允许发送 R18 作品",
@@ -20,14 +20,23 @@
         "description": "R18 消息撤回延迟（秒）",
         "type": "int",
         "default": 120,
-        "slider": {"min": 5, "max": 120, "step": 5},
+        "slider": {
+          "min": 5,
+          "max": 120,
+          "step": 5
+        },
         "hint": "同时影响已经获准发送的 R18 和 R18G 作品。热重载、停用或卸载插件时，尚未到期的敏感消息会立即撤回。"
       },
       "image_size": {
         "description": "默认图片尺寸",
         "type": "string",
         "default": "large",
-        "options": ["original", "large", "medium", "square_medium"],
+        "options": [
+          "original",
+          "large",
+          "medium",
+          "square_medium"
+        ],
         "hint": "原图过大或所选尺寸不可用时会向更小尺寸降级，并在作品信息中标出实际尺寸。"
       },
       "send_as_forward": {
@@ -40,22 +49,55 @@
         "description": "首选图片反代",
         "type": "string",
         "default": "i.pixiv.re",
-        "options": ["i.pixiv.re", "i.pixiv.nl"],
+        "options": [
+          "i.pixiv.re",
+          "i.pixiv.nl"
+        ],
         "hint": "首选失败后自动尝试另一个反代；不会回退到 i.pximg.net 直连。"
       },
       "request_timeout": {
         "description": "网络请求超时（秒）",
         "type": "int",
         "default": 30,
-        "slider": {"min": 5, "max": 120, "step": 5},
+        "slider": {
+          "min": 5,
+          "max": 120,
+          "step": 5
+        },
         "hint": "用于 Pixiv 登录、元数据请求和图片反代下载。"
       },
       "log_retention_days": {
         "description": "插件日志保留天数",
         "type": "int",
         "default": 7,
-        "slider": {"min": 1, "max": 30, "step": 1},
+        "slider": {
+          "min": 1,
+          "max": 30,
+          "step": 1
+        },
         "hint": "启动时及每 24 小时清理过期轮转日志。日志不会记录 token、完整图片 URL 或图片内容。"
+      },
+      "recall_enabled": {
+        "description": "自动撤回敏感消息",
+        "type": "bool",
+        "default": true,
+        "hint": "全局默认开启；会话分组可单独关闭。关闭后该会话获准发送的 R18/R18G 不会自动撤回。"
+      },
+      "global_safety_terms": {
+        "description": "全局屏蔽词",
+        "type": "list",
+        "default": [],
+        "hint": "对所有会话生效；作品 Pixiv 标签或翻译标签完整匹配时阻止发送。"
+      },
+      "keyword_match_mode": {
+        "description": "屏蔽词匹配方式",
+        "type": "string",
+        "default": "宽松",
+        "options": [
+          "宽松",
+          "严格"
+        ],
+        "hint": "宽松匹配作品标签和翻译标签；严格模式还检查标题和简介是否包含屏蔽词。"
       }
     }
   },
@@ -107,7 +149,11 @@
         "description": "画师查询单次返回上限",
         "type": "int",
         "default": 10,
-        "slider": {"min": 1, "max": 20, "step": 1},
+        "slider": {
+          "min": 1,
+          "max": 20,
+          "step": 1
+        },
         "hint": "只限制 latest（模式 1）一次返回的作品数量，不限制 pick（模式 0）查询第几个作品。"
       }
     }
@@ -127,7 +173,11 @@
         "description": "标签搜索范围",
         "type": "string",
         "default": "partial_match_for_tags",
-        "options": ["partial_match_for_tags", "exact_match_for_tags", "title_and_caption"],
+        "options": [
+          "partial_match_for_tags",
+          "exact_match_for_tags",
+          "title_and_caption"
+        ],
         "hint": "部分一致、标签完全一致，或搜索标题和说明文字。"
       },
       "tag_allow_ai": {
@@ -140,7 +190,11 @@
         "description": "标签搜索排序",
         "type": "string",
         "default": "date_desc",
-        "options": ["date_desc", "date_asc", "popular_desc"],
+        "options": [
+          "date_desc",
+          "date_asc",
+          "popular_desc"
+        ],
         "hint": "日期降序、日期升序或热门排序。热门排序可能需要 Pixiv 会员，失败时改用日期降序。"
       },
       "tag_popular_fallback_enabled": {
@@ -153,7 +207,18 @@
         "description": "users入り 收藏数门槛",
         "type": "int",
         "default": 500,
-        "options": [100, 250, 500, 1000, 5000, 7500, 10000, 20000, 30000, 50000],
+        "options": [
+          100,
+          250,
+          500,
+          1000,
+          5000,
+          7500,
+          10000,
+          20000,
+          30000,
+          50000
+        ],
         "hint": "开关开启时追加的 Pixiv 标签，例如 500users入り 表示收藏数达到约 500 的作品。"
       },
       "tag_translate_enabled": {
@@ -161,6 +226,65 @@
         "type": "bool",
         "default": true,
         "hint": "使用插件自带 TSV 词典，将常见中文或英文属性转换为 Pixiv 常用标签；未知标签原样搜索。带空格的英文短语需要使用英文引号，例如 /pt \"black hair\"。"
+      }
+    }
+  },
+  "session_policies": {
+    "description": "UMO 会话策略",
+    "type": "template_list",
+    "default": [],
+    "hint": "按完整 UMO 为不同聊天设置内容与撤回策略。未分组会话继承全局 R18/R18G 和撤回设置；默认关闭敏感内容。",
+    "templates": {
+      "session_policy": {
+        "name": "会话策略",
+        "display_item": "name",
+        "items": {
+          "name": {
+            "description": "策略名称",
+            "type": "string",
+            "default": ""
+          },
+          "sessions": {
+            "description": "关联会话 UMO",
+            "type": "list",
+            "default": [],
+            "hint": "填写 /sid 返回的完整 UMO，例如 onebot:GroupMessage:群号；必须包含平台实例与消息类型。一个 UMO 只能加入一个策略。"
+          },
+          "r18_enabled": {
+            "description": "允许 R18",
+            "type": "bool",
+            "default": false,
+            "hint": "仅对此策略中的会话生效。"
+          },
+          "r18g_enabled": {
+            "description": "允许 R18G",
+            "type": "bool",
+            "default": false,
+            "hint": "仅对此策略中的会话生效。"
+          },
+          "recall_enabled": {
+            "description": "自动撤回敏感消息",
+            "type": "bool",
+            "default": true,
+            "hint": "关闭后该会话获准发送的 R18/R18G 不会自动撤回。"
+          },
+          "recall_seconds": {
+            "description": "撤回延迟（秒）",
+            "type": "int",
+            "default": 120,
+            "slider": {
+              "min": 5,
+              "max": 120,
+              "step": 5
+            }
+          },
+          "custom_terms": {
+            "description": "附加屏蔽词",
+            "type": "list",
+            "default": [],
+            "hint": "与全局屏蔽词叠加。"
+          }
+        }
       }
     }
   }

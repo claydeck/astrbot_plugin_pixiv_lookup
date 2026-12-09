@@ -6,6 +6,7 @@ import asyncio
 import random
 import re
 from collections.abc import Mapping, MutableMapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,10 +29,11 @@ from .formatting import format_artwork_info
 from .image_proxy import PixivImageProxy
 from .messaging import OneBotMessageSender
 from .models import ArtistProfile, ArtworkMessageItem, Rating
-from .online_tag_aliases import OnlineTagAliasProvider, UPDATE_INTERVAL_SECONDS
+from .online_tag_aliases import UPDATE_INTERVAL_SECONDS, OnlineTagAliasProvider
 from .policy import R18ContentPolicy
 from .provider import PixivProvider
 from .recall import RecallManager
+from .session_policy import resolve_session_policy
 from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
@@ -56,6 +58,9 @@ CONFIG_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "r18_enabled",
         "r18g_enabled",
         "r18_recall_seconds",
+        "recall_enabled",
+        "global_safety_terms",
+        "keyword_match_mode",
         "image_size",
         "send_as_forward",
         "primary_image_proxy",
@@ -505,12 +510,23 @@ class PixivLookupPlugin(Star):
                     )
             await asyncio.sleep(UPDATE_INTERVAL_SECONDS)
 
-    def _rejection_reason(self, artwork) -> str | None:
-        return self.policy.rejection_reason(
-            artwork,
-            self._cfg_bool("r18_enabled", False),
-            self._cfg_bool("r18g_enabled", False),
+    def _session_policy(self, event: AstrMessageEvent):
+        """从 AstrBot 提供的完整 UMO 生成当前请求的策略快照。"""
+        return resolve_session_policy(
+            self.config,
+            str(getattr(event, "unified_msg_origin", "") or ""),
         )
+
+    def _rejection_reason(self, artwork, event: AstrMessageEvent) -> str | None:
+        return self._session_policy(event).rejection_reason(artwork)
+
+    def _sensitive_group_label(self, event: AstrMessageEvent) -> str:
+        suffix = (
+            "（将自动撤回）"
+            if self._session_policy(event).recall_enabled
+            else "（不会自动撤回）"
+        )
+        return "敏感作品" + suffix
 
     @staticmethod
     def _batch_send_failure_text(
@@ -565,12 +581,15 @@ class PixivLookupPlugin(Star):
 
         if not message_ids:
             return
+        session_policy = self._session_policy(event)
+        if not session_policy.recall_enabled:
+            return
         self_id = str(event.get_self_id() or "")
         if self.recall_manager is None:
             for message_id in message_ids:
                 await self.sender.recall(event.bot, message_id, self_id)
             raise MessageSendError("撤回管理器不可用，敏感消息已立即撤回")
-        delay = self._cfg_int("r18_recall_seconds", 120, 5, 120)
+        delay = session_policy.recall_seconds
         for message_id in message_ids:
             self.recall_manager.schedule(event.bot, message_id, self_id, delay)
 
@@ -682,7 +701,7 @@ class PixivLookupPlugin(Star):
         for artwork in candidates:
             if artwork.artwork_type.casefold() == "manga":
                 continue
-            if self._rejection_reason(artwork):
+            if self._rejection_reason(artwork, event):
                 blocked += 1
                 continue
             try:
@@ -754,7 +773,7 @@ class PixivLookupPlugin(Star):
 
         skipped = []
         if blocked:
-            skipped.append(f"分级规则跳过 {blocked} 张")
+            skipped.append(f"分级或屏蔽词规则跳过 {blocked} 张")
         if download_failed:
             skipped.append(f"图片下载失败 {download_failed} 张")
         if len(safe_items) + len(sensitive_items) < count and not skipped:
@@ -796,7 +815,7 @@ class PixivLookupPlugin(Star):
                 )
                 return
 
-            rejection = self._rejection_reason(artwork)
+            rejection = self._rejection_reason(artwork, event)
             if rejection:
                 if self.file_logs:
                     self.file_logs.info(
@@ -989,7 +1008,7 @@ class PixivLookupPlugin(Star):
                 if artwork is None:
                     metadata_failed.append(id_text)
                     continue
-                rejection = self._rejection_reason(artwork)
+                rejection = self._rejection_reason(artwork, event)
                 if rejection:
                     blocked.append(f"{artwork.illust_id}（{artwork.rating.display_name}）")
                     if self.file_logs:
@@ -1033,7 +1052,7 @@ class PixivLookupPlugin(Star):
                     safe_items.append(item)
 
             if blocked:
-                problems.append("因分级设置跳过：" + "、".join(blocked))
+                problems.append("因分级或屏蔽词设置跳过：" + "、".join(blocked))
             if metadata_failed:
                 problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
@@ -1069,7 +1088,7 @@ class PixivLookupPlugin(Star):
                         self._artist_header(
                             result.profile,
                             artist_query,
-                            "敏感作品（将自动撤回）",
+                            self._sensitive_group_label(event),
                         ),
                         sensitive_items,
                         as_forward=self._cfg_bool("send_as_forward", True),
@@ -1300,7 +1319,7 @@ class PixivLookupPlugin(Star):
                 if artwork is None:
                     metadata_failed.append(id_text)
                     continue
-                rejection = self._rejection_reason(artwork)
+                rejection = self._rejection_reason(artwork, event)
                 if rejection:
                     blocked.append(f"{artwork.illust_id}（{artwork.rating.display_name}）")
                     if self.file_logs:
@@ -1334,7 +1353,7 @@ class PixivLookupPlugin(Star):
                     safe_items.append(item)
 
             if blocked:
-                problems.append("因分级设置跳过：" + "、".join(blocked))
+                problems.append("因分级或屏蔽词设置跳过：" + "、".join(blocked))
             if metadata_failed:
                 problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
@@ -1367,7 +1386,7 @@ class PixivLookupPlugin(Star):
                 try:
                     sensitive_message_ids = await self.sender.send_artworks(
                         event,
-                        self._tag_header(tag_query, used_word, "敏感作品（将自动撤回）"),
+                        self._tag_header(tag_query, used_word, self._sensitive_group_label(event)),
                         sensitive_items,
                         as_forward=self._cfg_bool("send_as_forward", True),
                     )
@@ -1462,10 +1481,8 @@ class PixivLookupPlugin(Star):
     async def terminate(self) -> None:
         if self._tag_dictionary_task is not None:
             self._tag_dictionary_task.cancel()
-            try:
+            with suppress(asyncio.CancelledError):
                 await self._tag_dictionary_task
-            except asyncio.CancelledError:
-                pass
             self._tag_dictionary_task = None
         if self.recall_manager is not None:
             await self.recall_manager.shutdown()
