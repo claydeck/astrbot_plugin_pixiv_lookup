@@ -15,6 +15,7 @@ from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
 from astrbot_plugin_pixiv_lookup_claydeck.main import (
     DEFAULT_ARTIST_COMMAND,
     DEFAULT_COMMAND,
+    PLUGIN_VERSION,
     TEMP_ARTIST_COMMAND,
     TEMP_ARTWORK_COMMAND,
     TEMP_TAG_COMMAND,
@@ -224,14 +225,16 @@ def test_grouped_config_is_read_and_legacy_flat_config_is_migrated():
     assert migrated._cfg_bool("image_proxy_enabled", True) is True
 
 
-def test_v125_version_metadata_and_readme_notice_are_synchronized():
+def test_version_metadata_and_readme_notice_are_synchronized():
     root = Path(__file__).resolve().parents[1]
     metadata = (root / "metadata.yaml").read_text(encoding="utf-8")
     project = (root / "pyproject.toml").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")
-    assert "version: v1.2.5" in metadata
-    assert 'version = "1.2.5"' in project
-    assert "## v1.2.5 更新内容（2026-12-09）" in readme[:1200]
+    package_version = PLUGIN_VERSION.removeprefix("v")
+    assert f"version: {PLUGIN_VERSION}" in metadata.splitlines()
+    assert f'version = "{package_version}"' in project.splitlines()
+    release_heading = f"## {PLUGIN_VERSION} 更新内容（"
+    assert any(line.startswith(release_heading) for line in readme.splitlines())
     assert "Pixiv 查询" in metadata
     assert "/pa" in readme
     assert "/pt" in readme
@@ -409,9 +412,32 @@ def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypa
     assert len(console) == 1
     assert 'retcode=1200' in console[0]
     assert 'wording="图片格式不支持"' in console[0]
+    assert "failure_kind=adapter_rejected" in console[0]
+    assert "delivery_state=unknown" in console[0]
     event = next(item for item in file_logs.events if item[1] == "batch_message_send_failed")
     assert event[2]["retcode"] == 1200
     assert event[2]["wording"] == "图片格式不支持"
+    assert event[2]["failure_kind"] == "adapter_rejected"
+    assert event[2]["delivery_state"] == "unknown"
+
+
+def test_send_timeout_is_classified_and_user_message_warns_about_unknown_delivery():
+    from astrbot_plugin_pixiv_lookup_claydeck.main import _send_failure_kind
+
+    class ActionFailed(Exception):
+        result = {
+            "retcode": 100,
+            "status": "failed",
+            "wording": "send reply 398 timed out after [id] ms",
+        }
+
+    error = ActionFailed()
+    assert _send_failure_kind(error) == "timeout"
+    assert PixivLookupPlugin._batch_send_failure_text(
+        "全年龄随机作品", (), sensitive=False, error=error
+    ) == (
+        "全年龄随机作品发送超时，送达状态未知：请先检查会话，确认没有收到后再重试"
+    )
 
 
 def make_artwork(rating=Rating.SAFE):
@@ -552,7 +578,7 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert event.stopped
     assert len(results) == 1
     help_text = results[0]
-    assert "Pixiv 查询 v1.2.5 指令帮助" in help_text
+    assert f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助" in help_text
     assert "/pixiv <作品ID> [图片页码]" in help_text
     assert "/artist <画师ID> [数量或排名] [1|0]" in help_text
     assert "当前上限为 15" in help_text

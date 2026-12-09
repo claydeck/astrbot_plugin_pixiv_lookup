@@ -39,7 +39,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.5"
+PLUGIN_VERSION = "v1.2.6"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
@@ -89,6 +89,22 @@ def _send_error_details(error: BaseException) -> dict[str, object]:
     if not details["message"] and not details["wording"] and not result:
         details["message"] = _safe_send_error_text(str(error))
     return details
+
+
+def _send_failure_kind(error: BaseException) -> str:
+    """根据适配器状态和错误摘要识别超时、明确失败或未知错误。"""
+
+    details = _send_error_details(error)
+    error_text = " ".join(
+        str(details[key]) for key in ("message", "wording") if details[key]
+    ).lower()
+    if isinstance(error, TimeoutError) or any(
+        marker in error_text for marker in ("timeout", "timed out", "超时")
+    ):
+        return "timeout"
+    if details["status"] == "failed" or details["retcode"] not in (None, 0):
+        return "adapter_rejected"
+    return "unknown"
 
 # 配置页使用 AstrBot 的 object/items 原生分组。这里集中维护字段归属，既用于
 # 运行时读取，也用于把 v1.0-v1.2 早期版本的扁平配置无损迁移到新结构。
@@ -575,8 +591,9 @@ class PixivLookupPlugin(Star):
         message_ids: tuple[str, ...],
         *,
         sensitive: bool,
+        error: BaseException | None = None,
     ) -> str:
-        """根据已确认的消息 ID 区分部分失败与整批状态未知。"""
+        """根据已确认的消息 ID 和适配器错误区分部分失败、超时与未知状态。"""
 
         if message_ids:
             suffix = "；其余作品发送失败或状态未知"
@@ -584,15 +601,24 @@ class PixivLookupPlugin(Star):
                 suffix += "，请检查会话中是否有未能自动撤回的图片"
             return f"{content_name}仅部分确认发送成功{suffix}"
 
+        failure_kind = _send_failure_kind(error) if error is not None else "unknown"
+        if failure_kind == "timeout":
+            if sensitive:
+                return (
+                    f"{content_name}发送超时，送达状态未知：未取得消息 ID，无法安排自动撤回，"
+                    "请立即检查会话；确认没有收到后再重试"
+                )
+            return (
+                f"{content_name}发送超时，送达状态未知：请先检查会话，"
+                "确认没有收到后再重试"
+            )
+
         if sensitive:
             return (
-                f"{content_name}发送失败或状态未知：OneBot 适配器发送图片时发生错误或超时，"
+                f"{content_name}发送失败或状态未知：OneBot 适配器发送图片时发生错误，"
                 "插件未取得消息 ID，无法安排自动撤回，请立即检查会话"
             )
-        return (
-            f"{content_name}发送失败或状态未知："
-            "OneBot 适配器未返回可确认的发送结果，请稍后重试"
-        )
+        return f"{content_name}发送失败或状态未知：请检查适配器日志后再重试"
 
     def _log_batch_send_failure(
         self,
@@ -607,14 +633,17 @@ class PixivLookupPlugin(Star):
         error_type = type(source_error).__name__
         confirmed_messages = len(exc.message_ids)
         details = _send_error_details(source_error)
+        failure_kind = _send_failure_kind(source_error)
+        delivery_state = "partial" if confirmed_messages else "unknown"
         detail_text = " ".join(
             f"{key}={json.dumps(value, ensure_ascii=False)}"
             for key, value in details.items()
             if value is not None and value != ""
         )
         logger.warning(
-            "[PixivLookup] 批量图片发送失败: "
+            "[PixivLookup] 批量图片发送异常: "
             f"query_type={query_type} content_type={content_type} "
+            f"failure_kind={failure_kind} delivery_state={delivery_state} "
             f"confirmed_messages={confirmed_messages} error_type={error_type} "
             f"{detail_text}"
         )
@@ -623,6 +652,8 @@ class PixivLookupPlugin(Star):
                 "batch_message_send_failed",
                 query_type=query_type,
                 content_type=content_type,
+                failure_kind=failure_kind,
+                delivery_state=delivery_state,
                 confirmed_messages=confirmed_messages,
                 error_type=error_type,
                 **details,
@@ -818,6 +849,7 @@ class PixivLookupPlugin(Star):
                         label,
                         exc.message_ids,
                         sensitive=sensitive,
+                        error=exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc,
                     )
                 )
                 message_ids = exc.message_ids
