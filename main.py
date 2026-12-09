@@ -28,6 +28,7 @@ from .formatting import format_artwork_info
 from .image_proxy import PixivImageProxy
 from .messaging import OneBotMessageSender
 from .models import ArtistProfile, ArtworkMessageItem, Rating
+from .online_tag_aliases import OnlineTagAliasProvider, UPDATE_INTERVAL_SECONDS
 from .policy import R18ContentPolicy
 from .provider import PixivProvider
 from .recall import RecallManager
@@ -222,6 +223,7 @@ class PixivLookupPlugin(Star):
         self.sender = OneBotMessageSender()
         self.policy = R18ContentPolicy()
         self.tag_alias_provider = BuiltinTagAliasProvider()
+        self._tag_dictionary_task: asyncio.Task | None = None
         self.file_logs: PluginLogManager | None = None
         self.recall_manager: RecallManager | None = None
         self._command_records: set[str] = set()
@@ -444,6 +446,8 @@ class PixivLookupPlugin(Star):
         data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
         retention = self._cfg_int("log_retention_days", 7, 1, 30)
         self.file_logs = PluginLogManager(data_dir, retention)
+        self.tag_alias_provider = OnlineTagAliasProvider(data_dir / "tag.sqlite")
+        self._tag_dictionary_task = asyncio.create_task(self._refresh_tag_dictionary_loop())
         removed = await asyncio.to_thread(self.file_logs.cleanup_once)
         self.file_logs.start()
         if removed:
@@ -451,7 +455,11 @@ class PixivLookupPlugin(Star):
         if self.tag_alias_provider.load_error is None:
             self.file_logs.info(
                 "tag_alias_dictionary_loaded",
-                entries=len(self.tag_alias_provider.aliases),
+                entries=(
+                    len(self.tag_alias_provider.aliases)
+                    or len(self.tag_alias_provider.fallback.aliases)
+                ),
+                source=self.tag_alias_provider.source,
             )
         else:
             self.file_logs.warning(
@@ -477,6 +485,25 @@ class PixivLookupPlugin(Star):
         await self._configure_commands()
         self.file_logs.info("plugin_initialized", version=PLUGIN_VERSION)
         logger.info(f"[PixivLookup] 插件已加载，版本 {PLUGIN_VERSION}")
+
+    async def _refresh_tag_dictionary_loop(self) -> None:
+        while True:
+            try:
+                updated = await self.tag_alias_provider.refresh_if_due()
+                if updated and self.file_logs is not None:
+                    self.file_logs.info(
+                        "tag_alias_dictionary_updated",
+                        entries=len(self.tag_alias_provider.aliases),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self.file_logs is not None:
+                    self.file_logs.warning(
+                        "tag_alias_dictionary_update_failed",
+                        error_type=type(exc).__name__,
+                    )
+            await asyncio.sleep(UPDATE_INTERVAL_SECONDS)
 
     def _rejection_reason(self, artwork) -> str | None:
         return self.policy.rejection_reason(
@@ -1433,6 +1460,13 @@ class PixivLookupPlugin(Star):
         self._command_records.clear()
 
     async def terminate(self) -> None:
+        if self._tag_dictionary_task is not None:
+            self._tag_dictionary_task.cancel()
+            try:
+                await self._tag_dictionary_task
+            except asyncio.CancelledError:
+                pass
+            self._tag_dictionary_task = None
         if self.recall_manager is not None:
             await self.recall_manager.shutdown()
             self.recall_manager = None

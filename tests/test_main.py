@@ -946,3 +946,29 @@ async def test_terminate_closes_resources_and_removes_command_record(monkeypatch
     assert plugin.image_proxy is None
     assert plugin.recall_manager is None
     assert plugin.file_logs is None
+
+
+@pytest.mark.anyio
+async def test_tag_lookup_asks_user_to_resolve_ambiguous_translation():
+    from astrbot_plugin_pixiv_lookup.online_tag_aliases import (
+        AmbiguousTagAliasError,
+    )
+
+    class AmbiguousAliases:
+        def translate(self, tag):
+            raise AmbiguousTagAliasError(
+                tag, (("候选标签一", "first tag"), ("候选标签二", "second tag"))
+            )
+
+    provider = FakeProvider(make_artwork())
+    plugin = PixivLookupPlugin(object(), {"tag_translate_enabled": True})
+    plugin.tag_alias_provider = AmbiguousAliases()
+    plugin.provider = provider
+    plugin.image_proxy = FakeProxy()
+    result = [item async for item in plugin.tag_lookup(FakeEvent(), "有歧义的译名")]
+
+    assert len(result) == 1
+    assert "候选标签一" in result[0]
+    assert "候选标签二" in result[0]
+    assert "完整标签重新查询" in result[0]
+    assert provider.tag_calls == []

@@ -100,3 +100,42 @@ def test_alias_tsv_supports_comments_bom_nfkc_and_rejects_conflicts(tmp_path):
 def test_invalid_tag_queries_are_rejected(raw):
     with pytest.raises(ValueError):
         parse_tag_command_args(raw)
+
+
+def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path):
+    import sqlite3
+
+    from astrbot_plugin_pixiv_lookup.online_tag_aliases import (
+        AmbiguousTagAliasError,
+        OnlineTagAliasProvider,
+    )
+
+    cache = tmp_path / "tag.sqlite"
+    with sqlite3.connect(cache) as connection:
+        connection.execute(
+            "CREATE TABLE translations (name TEXT, cn_name TEXT, en_name TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO translations VALUES (?, ?, ?)",
+            [
+                ("黒髪", "黑发", "black hair"),
+                ("青髪", "蓝发", "blue hair"),
+                ("別のタグ", "黑发", "another tag"),
+            ],
+        )
+
+    provider = OnlineTagAliasProvider(cache)
+    assert provider.translate("蓝发") == "青髪"
+    with pytest.raises(AmbiguousTagAliasError, match="黑发") as error:
+        provider.translate("黑发")
+    assert "黒髪" in str(error.value)
+    assert "別のタグ" in str(error.value)
+    assert not provider.update_due()
+
+
+def test_online_tag_dictionary_keeps_builtin_fallback_without_cache(tmp_path):
+    from astrbot_plugin_pixiv_lookup.online_tag_aliases import OnlineTagAliasProvider
+
+    provider = OnlineTagAliasProvider(tmp_path / "missing.sqlite")
+    assert provider.translate("黑发") == "黒髪"
+    assert provider.update_due()
