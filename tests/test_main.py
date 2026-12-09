@@ -19,6 +19,8 @@ from astrbot_plugin_pixiv_lookup_claydeck.main import (
     TEMP_ARTWORK_COMMAND,
     TEMP_TAG_COMMAND,
     PixivLookupPlugin,
+    _safe_send_error_text,
+    _send_error_details,
     normalize_command_name,
     parse_artist_command_args,
     parse_command_args,
@@ -353,6 +355,63 @@ async def test_phelp_is_reserved_from_query_command_renaming(monkeypatch):
         event[1] == "command_reserved_conflict"
         for event in plugin.file_logs.events
     )
+
+
+def test_send_error_details_keep_onebot_reason_and_redact_sensitive_values():
+    class ActionFailed(Exception):
+        result = {
+            "retcode": 1200,
+            "status": "failed",
+            "message": "send failed: token=secret-value",
+            "wording": "image rejected at C:\\private\\image.jpg https://example.test/a?key=secret",
+            "private_payload": "must not be logged",
+        }
+
+    details = _send_error_details(ActionFailed())
+
+    assert details == {
+        "retcode": 1200,
+        "status": "failed",
+        "message": "send failed: token=[redacted]",
+        "wording": "image rejected at [path] [url]",
+    }
+    assert "private_payload" not in str(details)
+
+
+def test_send_error_details_use_sanitized_exception_when_no_onebot_result():
+    error = RuntimeError("failed C:\\private\\file.png with Bearer abc123")
+
+    assert _send_error_details(error) == {
+        "retcode": None,
+        "status": None,
+        "message": "failed [path] with Bearer [redacted]",
+        "wording": "",
+    }
+    assert _safe_send_error_text("x" * 3000) == "x" * 512
+
+
+def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypatch):
+    import astrbot_plugin_pixiv_lookup_claydeck.main as main_module
+
+    console = []
+    monkeypatch.setattr(main_module.logger, "warning", console.append)
+    file_logs = FakeLog()
+    plugin = PixivLookupPlugin(object(), {})
+    plugin.file_logs = file_logs
+
+    class ActionFailed(Exception):
+        result = {"retcode": 1200, "status": "failed", "wording": "图片格式不支持"}
+
+    error = BatchMessageSendError("OneBot 批量发送图片失败")
+    error.__cause__ = ActionFailed()
+    plugin._log_batch_send_failure("random", "safe", error)
+
+    assert len(console) == 1
+    assert 'retcode=1200' in console[0]
+    assert 'wording="图片格式不支持"' in console[0]
+    event = next(item for item in file_logs.events if item[1] == "batch_message_send_failed")
+    assert event[2]["retcode"] == 1200
+    assert event[2]["wording"] == "图片格式不支持"
 
 
 def make_artwork(rating=Rating.SAFE):

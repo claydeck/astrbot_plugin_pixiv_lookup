@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import re
 from collections.abc import Mapping, MutableMapping
@@ -38,7 +39,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.3"
+PLUGIN_VERSION = "v1.2.4"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
@@ -50,6 +51,44 @@ TEMP_ARTWORK_COMMAND = "pixiv_lookup_internal_pi_12"
 TEMP_ARTIST_COMMAND = "pixiv_lookup_internal_pa_12"
 TEMP_TAG_COMMAND = "pixiv_lookup_internal_pt_12"
 COMMAND_PATTERN = re.compile(r"^[^\s/]{1,32}$")
+
+
+def _safe_send_error_text(value: object) -> str:
+    """保留适配器拒绝原因，同时清理异常文本中的地址、路径和凭据。"""
+
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value[:2048].split())
+    text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[url]", text)
+    text = re.sub(r"(?i)file://[^\s\"'<>]+", "[path]", text)
+    text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\s\"'<>]+", "[path]", text)
+    text = re.sub(
+        r"(?i)((?:token|secret|password|authorization|api[_-]?key)[\"']?\s*[=:]\s*)"
+        r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)",
+        r"\1[redacted]",
+        text,
+    )
+    text = re.sub(r"(?i)bearer\s+[^\s,;]+", "Bearer [redacted]", text)
+    text = re.sub(r"\d{5,}", "[id]", text)
+    return text[:512]
+
+
+def _send_error_details(error: BaseException) -> dict[str, object]:
+    """只摘取 OneBot 返回的有限诊断字段，不记录完整异常载荷。"""
+
+    result = getattr(error, "result", None)
+    result = result if isinstance(result, dict) else {}
+    retcode = result.get("retcode")
+    status = result.get("status")
+    details: dict[str, object] = {
+        "retcode": retcode if type(retcode) is int else None,
+        "status": status if status in ("ok", "failed", "async") else None,
+        "message": _safe_send_error_text(result.get("message", "")),
+        "wording": _safe_send_error_text(result.get("wording", "")),
+    }
+    if not details["message"] and not details["wording"] and not result:
+        details["message"] = _safe_send_error_text(str(error))
+    return details
 
 # 配置页使用 AstrBot 的 object/items 原生分组。这里集中维护字段归属，既用于
 # 运行时读取，也用于把 v1.0-v1.2 早期版本的扁平配置无损迁移到新结构。
@@ -561,15 +600,23 @@ class PixivLookupPlugin(Star):
         content_type: str,
         exc: BatchMessageSendError,
     ) -> None:
-        """只记录安全的异常类型和成功批次数，不写图片或 OneBot 载荷。"""
+        """记录安全的 OneBot 错误摘要和已确认发送数，不写完整载荷。"""
 
         cause = exc.__cause__
-        error_type = type(cause).__name__ if cause is not None else type(exc).__name__
+        source_error = cause if isinstance(cause, BaseException) else exc
+        error_type = type(source_error).__name__
         confirmed_messages = len(exc.message_ids)
+        details = _send_error_details(source_error)
+        detail_text = " ".join(
+            f"{key}={json.dumps(value, ensure_ascii=False)}"
+            for key, value in details.items()
+            if value is not None and value != ""
+        )
         logger.warning(
             "[PixivLookup] 批量图片发送失败: "
             f"query_type={query_type} content_type={content_type} "
-            f"confirmed_messages={confirmed_messages} error_type={error_type}"
+            f"confirmed_messages={confirmed_messages} error_type={error_type} "
+            f"{detail_text}"
         )
         if self.file_logs is not None:
             self.file_logs.warning(
@@ -578,6 +625,7 @@ class PixivLookupPlugin(Star):
                 content_type=content_type,
                 confirmed_messages=confirmed_messages,
                 error_type=error_type,
+                **details,
             )
 
     async def _schedule_recalls(
