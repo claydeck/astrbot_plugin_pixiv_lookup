@@ -10,7 +10,7 @@
 6. `tag_aliases.tsv` 使用 `alias<TAB>target` 格式；修改筛选规则后应运行
    `python scripts/build_tag_aliases.py` 重新生成，并保留第三方许可说明。
 
-问题报告请包含 AstrBot、NapCat 和 Python 版本，以及脱敏后的插件日志。
+问题报告请包含 AstrBot、OneBot 11 适配器和 Python 版本，以及脱敏后的插件日志。
 
 ## 发布安装包
 

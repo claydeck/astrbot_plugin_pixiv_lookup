@@ -38,7 +38,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.2"
+PLUGIN_VERSION = "v1.2.3"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
@@ -547,12 +547,12 @@ class PixivLookupPlugin(Star):
 
         if sensitive:
             return (
-                f"{content_name}发送失败或状态未知：QQ/NapCat 发送图片时发生错误或超时，"
+                f"{content_name}发送失败或状态未知：OneBot 适配器发送图片时发生错误或超时，"
                 "插件未取得消息 ID，无法安排自动撤回，请立即检查会话"
             )
         return (
             f"{content_name}发送失败或状态未知："
-            "QQ/NapCat 未返回可确认的发送结果，请稍后重试"
+            "OneBot 适配器未返回可确认的发送结果，请稍后重试"
         )
 
     def _log_batch_send_failure(
@@ -899,7 +899,7 @@ class PixivLookupPlugin(Star):
                     error_type=type(exc).__name__,
                 )
             yield event.plain_result(
-                "QQ 消息发送或撤回保障失败，请检查 NapCat/OneBot 连接与机器人权限。",
+                "QQ 消息发送或撤回保障失败，请检查 OneBot 适配器连接与机器人权限。",
             )
         except Exception as exc:
             logger.error(
@@ -1168,7 +1168,7 @@ class PixivLookupPlugin(Star):
                     error_type=type(exc).__name__,
                 )
             yield event.plain_result(
-                "QQ 消息发送或撤回保障失败，请检查 NapCat/OneBot 连接与机器人权限。",
+                "QQ 消息发送或撤回保障失败，请检查 OneBot 适配器连接与机器人权限。",
             )
         except Exception as exc:
             logger.error(
@@ -1473,7 +1473,7 @@ class PixivLookupPlugin(Star):
             )
         except MessageSendError:
             yield event.plain_result(
-                "QQ 消息发送或撤回保障失败，请检查 NapCat/OneBot 连接与机器人权限。",
+                "QQ 消息发送或撤回保障失败，请检查 OneBot 适配器连接与机器人权限。",
             )
         except Exception as exc:
             logger.error(

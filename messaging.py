@@ -1,4 +1,4 @@
-"""aiocqhttp/NapCat 的 OneBot 消息发送和撤回。"""
+"""通过 AstrBot 的 OneBot 11 适配器发送和撤回消息。"""
 
 from __future__ import annotations
 
@@ -97,17 +97,12 @@ class OneBotMessageSender:
                     {
                         "type": "node",
                         "data": {
-                            "user_id": uin,
-                            "nickname": self.nickname,
-                            "content": [_text_segment(info_text)],
-                        },
-                    },
-                    {
-                        "type": "node",
-                        "data": {
-                            "user_id": uin,
-                            "nickname": self.nickname,
-                            "content": [_text_segment(page_text), _image_segment(image)],
+                            "name": self.nickname,
+                            "uin": uin,
+                            "content": [
+                                _text_segment(info_text + "\n" + page_text),
+                                _image_segment(image),
+                            ],
                         },
                     },
                 ]
@@ -155,7 +150,9 @@ class OneBotMessageSender:
         if bot is None or not hasattr(bot, "call_action"):
             raise MessageSendError("当前事件没有可用的 OneBot 客户端")
         is_group, target_id, routing = self._routing(event)
-        chunks = split_artwork_items(items, MAX_BATCH_MESSAGE_BYTES)
+        # 合并转发一次提交一张卡片；卡片内每个作品对应一个 node。
+        # 普通消息仍按原始图片体积拆分，避免 base64 请求体过大。
+        chunks = [items] if as_forward else split_artwork_items(items, MAX_BATCH_MESSAGE_BYTES)
         message_ids: list[str] = []
         for chunk_index, chunk in enumerate(chunks, 1):
             chunk_header = header_text
@@ -164,25 +161,19 @@ class OneBotMessageSender:
             try:
                 if as_forward:
                     uin = str(event.get_self_id() or "0")
-                    messages = [
-                        {
-                            "type": "node",
-                            "data": {
-                                "user_id": uin,
-                                "nickname": self.nickname,
-                                "content": [_text_segment(chunk_header)],
-                            },
-                        },
-                    ]
-                    for item in chunk:
+                    messages = []
+                    for index, item in enumerate(chunk):
+                        text = item.info_text + "\n" + item.page_text
+                        if index == 0 and chunk_header:
+                            text = chunk_header + "\n" + text
                         messages.append(
                             {
                                 "type": "node",
                                 "data": {
-                                    "user_id": uin,
-                                    "nickname": self.nickname,
+                                    "name": self.nickname,
+                                    "uin": uin,
                                     "content": [
-                                        _text_segment(item.info_text + "\n" + item.page_text),
+                                        _text_segment(text),
                                         _image_segment(item.image),
                                     ],
                                 },

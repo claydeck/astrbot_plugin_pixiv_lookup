@@ -76,8 +76,13 @@ async def test_group_forward_payload_and_message_id():
     assert action == "send_group_forward_msg"
     assert payload["group_id"] == 10001
     assert payload["self_id"] == "30003"
-    assert len(payload["messages"]) == 2
-    encoded = payload["messages"][1]["data"]["content"][1]["data"]["file"]
+    assert len(payload["messages"]) == 1
+    node = payload["messages"][0]
+    assert node["type"] == "node"
+    assert node["data"]["name"] == "Pixiv 查询"
+    assert node["data"]["uin"] == "30003"
+    assert node["data"]["content"][0]["data"]["text"] == "信息\n第 1/2 幅"
+    encoded = node["data"]["content"][1]["data"]["file"]
     assert encoded == "base64://" + base64.b64encode(b"image-bytes").decode("ascii")
 
 
@@ -109,7 +114,7 @@ async def test_group_normal_payload():
 
 
 @pytest.mark.anyio
-async def test_private_forward_uses_napcat_action():
+async def test_private_forward_uses_onebot_private_action():
     event = FakeEvent(group_id="")
     await OneBotMessageSender().send_artwork(
         event,
@@ -186,11 +191,24 @@ async def test_batch_forward_and_normal_payloads():
         as_forward=True,
     )
     assert ids == ("987",)
+    assert len(event.bot.calls) == 1
     action, payload = event.bot.calls[0]
     assert action == "send_group_forward_msg"
-    assert len(payload["messages"]) == 3
-    assert payload["messages"][0]["data"]["content"][0]["data"]["text"] == "画师信息"
-    assert "作品二" in payload["messages"][2]["data"]["content"][0]["data"]["text"]
+    nodes = payload["messages"]
+    assert len(nodes) == 2
+    assert all(node["type"] == "node" for node in nodes)
+    assert all(node["data"]["name"] == "Pixiv 查询" for node in nodes)
+    assert all(node["data"]["uin"] == "30003" for node in nodes)
+    for node in nodes:
+        content = node["data"]["content"]
+        assert content[0]["type"] == "text"
+        assert content[1]["type"] == "image"
+        assert content[1]["data"]["file"].startswith("base64://")
+    first_text = nodes[0]["data"]["content"][0]["data"]["text"]
+    second_text = nodes[1]["data"]["content"][0]["data"]["text"]
+    assert first_text.startswith("画师信息\n")
+    assert "作品一" in first_text
+    assert "作品二" in second_text
 
     private_event = FakeEvent(group_id="")
     await sender.send_artworks(
@@ -227,7 +245,7 @@ async def test_batch_partial_failure_preserves_previous_message_ids(monkeypatch)
             event,
             "画师信息",
             [batch_item(b"12"), batch_item(b"34")],
-            as_forward=True,
+            as_forward=False,
         )
     assert error.value.message_ids == ("1",)
     assert len(event.bot.calls) == 2
