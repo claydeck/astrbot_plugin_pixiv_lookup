@@ -5,15 +5,30 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-from .exceptions import BatchMessageSendError, MessageSendError
+from .exceptions import BatchMessageSendError, MessageSendError, MetadataError
+from .image_proxy import rewrite_image_url
 from .models import ArtworkMessageItem, DownloadedImage
 
 MAX_BATCH_MESSAGE_BYTES = 50 * 1024 * 1024
 
 
 def _image_segment(image: DownloadedImage) -> dict[str, Any]:
-    encoded = base64.b64encode(image.data).decode("ascii")
-    return {"type": "image", "data": {"file": f"base64://{encoded}"}}
+    """使用已校验的 HTTPS 图片地址，让 OneBot 客户端容器自行下载。"""
+
+    file = ""
+    if image.source_url:
+        try:
+            validated_url = rewrite_image_url(image.source_url, image.proxy_host)
+        except MetadataError:
+            pass
+        else:
+            if validated_url == image.source_url:
+                file = validated_url
+
+    if not file:
+        encoded = base64.b64encode(image.data).decode("ascii")
+        file = f"base64://{encoded}"
+    return {"type": "image", "data": {"file": file}}
 
 
 def _text_segment(text: str) -> dict[str, Any]:
@@ -38,7 +53,7 @@ def split_artwork_items(
     items: list[ArtworkMessageItem],
     max_bytes: int = MAX_BATCH_MESSAGE_BYTES,
 ) -> list[list[ArtworkMessageItem]]:
-    """按原始图片字节数拆分 OneBot 请求，避免批量 base64 占用失控。"""
+    """按原始图片体积拆分普通消息，限制单次传输大小。"""
 
     chunks: list[list[ArtworkMessageItem]] = []
     current: list[ArtworkMessageItem] = []
@@ -108,24 +123,19 @@ class OneBotMessageSender:
                 ]
                 action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
                 target_key = "group_id" if is_group else "user_id"
-                response = await bot.call_action(
-                    action,
-                    **{target_key: int(target_id), "messages": messages, **routing},
-                )
+                payload = {target_key: int(target_id), "messages": messages, **routing}
             else:
                 action = "send_group_msg" if is_group else "send_private_msg"
                 target_key = "group_id" if is_group else "user_id"
-                response = await bot.call_action(
-                    action,
-                    **{
-                        target_key: int(target_id),
-                        "message": [
-                            _text_segment(info_text + "\n" + page_text),
-                            _image_segment(image),
-                        ],
-                        **routing,
-                    },
-                )
+                payload = {
+                    target_key: int(target_id),
+                    "message": [
+                        _text_segment(info_text + "\n" + page_text),
+                        _image_segment(image),
+                    ],
+                    **routing,
+                }
+            response = await bot.call_action(action, **payload)
         except Exception as exc:
             raise MessageSendError("OneBot 发送图片失败") from exc
 
@@ -151,7 +161,6 @@ class OneBotMessageSender:
             raise MessageSendError("当前事件没有可用的 OneBot 客户端")
         is_group, target_id, routing = self._routing(event)
         # 合并转发一次提交一张卡片；卡片内每个作品对应一个 node。
-        # 普通消息仍按原始图片体积拆分，避免 base64 请求体过大。
         chunks = [items] if as_forward else split_artwork_items(items, MAX_BATCH_MESSAGE_BYTES)
         message_ids: list[str] = []
         for chunk_index, chunk in enumerate(chunks, 1):
@@ -179,12 +188,13 @@ class OneBotMessageSender:
                                 },
                             },
                         )
-                    action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
-                    target_key = "group_id" if is_group else "user_id"
-                    response = await bot.call_action(
-                        action,
-                        **{target_key: int(target_id), "messages": messages, **routing},
+                    action = (
+                        "send_group_forward_msg"
+                        if is_group
+                        else "send_private_forward_msg"
                     )
+                    target_key = "group_id" if is_group else "user_id"
+                    payload = {target_key: int(target_id), "messages": messages, **routing}
                 else:
                     message = [_text_segment(chunk_header)]
                     for item in chunk:
@@ -196,10 +206,8 @@ class OneBotMessageSender:
                         )
                     action = "send_group_msg" if is_group else "send_private_msg"
                     target_key = "group_id" if is_group else "user_id"
-                    response = await bot.call_action(
-                        action,
-                        **{target_key: int(target_id), "message": message, **routing},
-                    )
+                    payload = {target_key: int(target_id), "message": message, **routing}
+                response = await bot.call_action(action, **payload)
             except Exception as exc:
                 raise BatchMessageSendError(
                     "OneBot 批量发送图片失败",

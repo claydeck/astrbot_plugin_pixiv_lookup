@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import aiohttp
@@ -16,6 +17,7 @@ from .tag_search import BuiltinTagAliasProvider
 DICTIONARY_URL = "https://raw.githubusercontent.com/ffdkj/Pixiv_Tag-Chinese-English-Translation-Table/main/tag.sqlite"
 UPDATE_INTERVAL_SECONDS = 24 * 60 * 60
 MAX_DATABASE_BYTES = 32 * 1024 * 1024
+FUZZY_MATCH_THRESHOLD = 0.72
 
 def _normalize(value: object) -> str:
     return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
@@ -42,6 +44,7 @@ class OnlineTagAliasProvider:
         self.fallback = BuiltinTagAliasProvider(fallback_path)
         self.load_error: Exception | None = self.fallback.load_error
         self._aliases: dict[str, tuple[tuple[str, str], ...]] = {}
+        self._entries: tuple[tuple[str, str, str, int], ...] = ()
         self.source = "内置词典"
         self._load_cache()
 
@@ -50,22 +53,51 @@ class OnlineTagAliasProvider:
         return self._aliases
 
     def translate(self, tag: str) -> str:
-        candidates = self._aliases.get(_normalize(tag))
+        normalized = _normalize(tag)
+        # 原始 Pixiv 标签精确优先，避免 R-18 被自身译名候选拦截。
+        for name, _, _, _ in self._entries:
+            if _normalize(name) == normalized:
+                return name
+
+        candidates = self._find_fuzzy_candidates(normalized)
         if candidates:
-            if len(candidates) > 1:
-                raise AmbiguousTagAliasError(tag, candidates)
-            return candidates[0][0]
+            first = candidates[0]
+            # 多个译名命中时，优先采用作品数显著更高的 Pixiv 标签。
+            if len(candidates) > 1 and (
+                first[3] <= 0 or first[3] < candidates[1][3] * 3
+            ):
+                raise AmbiguousTagAliasError(
+                    tag, tuple((item[0], item[2]) for item in candidates)
+                )
+            return first[0]
         return self.fallback.translate(tag)
+
+    def _find_fuzzy_candidates(self, query: str) -> list[tuple[str, str, str, int, float]]:
+        matches: dict[str, tuple[str, str, str, int, float]] = {}
+        for name, chinese, english, posts in self._entries:
+            score = max(
+                (_fuzzy_match_score(query, _normalize(alias)) for alias in (chinese, english)),
+                default=0.0,
+            )
+            if score < FUZZY_MATCH_THRESHOLD:
+                continue
+            current = matches.get(name)
+            if current is None or score > current[4]:
+                matches[name] = (name, chinese, english, posts, score)
+        return sorted(
+            matches.values(),
+            key=lambda item: (-item[3], -item[4], item[0].casefold()),
+        )
 
     def _load_cache(self) -> None:
         if not self.cache_path.is_file():
             return
         try:
-            aliases = _read_sqlite_dictionary(self.cache_path)
+            entries = _read_sqlite_dictionary(self.cache_path)
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.load_error = exc
             return
-        self._aliases = aliases
+        self._set_entries(entries)
         self.source = "在线词典缓存"
         self.load_error = None
 
@@ -100,18 +132,44 @@ class OnlineTagAliasProvider:
                         if total > MAX_DATABASE_BYTES:
                             raise ValueError("在线标签词典超过大小限制")
                         handle.write(chunk)
-            aliases = await asyncio.to_thread(_read_sqlite_dictionary, temp_path)
+            entries = await asyncio.to_thread(_read_sqlite_dictionary, temp_path)
             os.replace(temp_path, self.cache_path)
-            self._aliases = aliases
+            self._set_entries(entries)
             self.source = "在线词典"
             self.load_error = None
             return True
         finally:
             temp_path.unlink(missing_ok=True)
 
-def _read_sqlite_dictionary(path: Path) -> dict[str, tuple[tuple[str, str], ...]]:
-    """Find source table by columns, validate it, and build alias choices."""
-    aliases: dict[str, dict[str, str]] = {}
+    def _set_entries(self, entries: tuple[tuple[str, str, str, int], ...]) -> None:
+        self._entries = entries
+        aliases: dict[str, dict[str, str]] = {}
+        for name, chinese, english, _ in entries:
+            for alias in {chinese, english} - {""}:
+                aliases.setdefault(_normalize(alias), {})[name] = english
+        self._aliases = {
+            alias: tuple(sorted(names.items(), key=lambda item: item[0].casefold()))
+            for alias, names in aliases.items()
+        }
+
+
+def _fuzzy_match_score(query: str, alias: str) -> float:
+    if not query or not alias:
+        return 0.0
+    if query == alias:
+        return 1.0
+    if query in alias:
+        return 0.92 + 0.08 * len(query) / len(alias)
+    if alias in query:
+        return 0.82 + 0.08 * len(alias) / len(query)
+    if min(len(query), len(alias)) < 3:
+        return 0.0
+    return SequenceMatcher(None, query, alias).ratio()
+
+
+def _read_sqlite_dictionary(path: Path) -> tuple[tuple[str, str, str, int], ...]:
+    """读取在线词典标签、译名及作品数。"""
+    entries: list[tuple[str, str, str, int]] = []
     connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     try:
         check = connection.execute("PRAGMA quick_check").fetchone()
@@ -127,23 +185,26 @@ def _read_sqlite_dictionary(path: Path) -> dict[str, tuple[tuple[str, str], ...]
                 row[1]
                 for row in connection.execute(f'PRAGMA table_info("{escaped}")')
             }
-            if not {"name", "cn_name", "en_name"}.issubset(columns):
+            if not {"name", "cn_name", "en_name", "posts"}.issubset(columns):
                 continue
-            query = f'SELECT "name", "cn_name", "en_name" FROM "{escaped}" WHERE "name" IS NOT NULL'
-            for name, chinese, english in connection.execute(query):
+            query = (
+                f'SELECT "name", "cn_name", "en_name", "posts" '
+                f'FROM "{escaped}" WHERE "name" IS NOT NULL'
+            )
+            for name, chinese, english, posts in connection.execute(query):
                 name, chinese, english = (
                     str(value or "").strip() for value in (name, chinese, english)
                 )
                 if not name:
                     continue
-                for alias in {chinese, english} - {""}:
-                    aliases.setdefault(_normalize(alias), {})[name] = english
+                try:
+                    posts = max(0, int(posts or 0))
+                except (TypeError, ValueError):
+                    posts = 0
+                entries.append((name, chinese, english, posts))
             break
     finally:
         connection.close()
-    if not aliases:
+    if not entries:
         raise ValueError("SQLite 词典中没有找到 name/cn_name/en_name 数据表")
-    return {
-        alias: tuple(sorted(names.items(), key=lambda item: item[0].casefold()))
-        for alias, names in aliases.items()
-    }
+    return tuple(entries)

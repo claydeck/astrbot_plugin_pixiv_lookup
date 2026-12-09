@@ -53,7 +53,7 @@ async def test_fetch_falls_back_between_proxy_hosts(monkeypatch):
         calls.append(host)
         if host == "i.pixiv.re":
             raise ImageDownloadError("down")
-        return DownloadedImage(b"image", "image/jpeg", quality, host)
+        return DownloadedImage(b"image", "image/jpeg", quality, host, url)
 
     monkeypatch.setattr(proxy, "_download", fake_download)
     image = await proxy.fetch(
@@ -62,6 +62,7 @@ async def test_fetch_falls_back_between_proxy_hosts(monkeypatch):
     )
     assert calls == ["i.pixiv.re", "i.pixiv.nl"]
     assert image.proxy_host == "i.pixiv.nl"
+    assert image.source_url == "https://i.pixiv.nl/a.jpg"
 
 
 class FakeContent:
@@ -142,6 +143,14 @@ async def test_download_rejects_non_image(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_download_records_client_accessible_url(monkeypatch):
+    proxy = PixivImageProxy("i.pixiv.re", 10)
+    monkeypatch.setattr(proxy, "_get_session", lambda: FakeSession(FakeResponse()))
+    image = await proxy._download("https://i.pixiv.re/a.jpg?token=ok", "large", "i.pixiv.re")
+    assert image.source_url == "https://i.pixiv.re/a.jpg?token=ok"
+
+
+@pytest.mark.anyio
 async def test_download_rejects_declared_oversize(monkeypatch):
     proxy = PixivImageProxy("i.pixiv.re", 10)
     response = FakeResponse(length=MAX_IMAGE_BYTES + 1)
@@ -159,7 +168,7 @@ async def test_original_oversize_downgrades_to_large(monkeypatch):
         calls.append((quality, host))
         if quality == "original":
             raise ImageDownloadError("too large")
-        return DownloadedImage(b"large", "image/jpeg", quality, host)
+        return DownloadedImage(b"large", "image/jpeg", quality, host, url)
 
     monkeypatch.setattr(proxy, "_download", fake_download)
     result = await proxy.fetch(
@@ -178,6 +187,7 @@ async def test_original_oversize_downgrades_to_large(monkeypatch):
         ("large", "i.pixiv.re"),
     ]
     assert result.quality == "large"
+    assert result.source_url == "https://i.pixiv.re/l.jpg"
 
 
 @pytest.mark.anyio

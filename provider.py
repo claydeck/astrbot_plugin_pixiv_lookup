@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from contextlib import suppress
 from html import unescape
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from .exceptions import (
@@ -222,15 +223,77 @@ def _optional_nonnegative_int(value: object) -> int | None:
 
 
 class PixivProvider:
-    """复用登录状态、按需刷新会话的异步 Pixiv 客户端。"""
+    """复用登录状态，并在 access token 到期前刷新会话。"""
 
-    def __init__(self, refresh_token: str, api_proxy: str, timeout: float) -> None:
+    TOKEN_REFRESH_MARGIN_SECONDS = 300
+    DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
+
+    def __init__(
+        self,
+        refresh_token: str,
+        api_proxy: str,
+        timeout: float,
+        on_refresh_token: Callable[[str], None] | None = None,
+    ) -> None:
         self.refresh_token = refresh_token.strip()
         self.api_proxy = api_proxy.strip()
         self.timeout = timeout
+        self.on_refresh_token = on_refresh_token
         self._api: Any = None
+        self._token_expires_at = 0.0
         self._lock = asyncio.Lock()
         self._closed = False
+
+    @staticmethod
+    def _token_field(result: Any, field: str, default: Any = None) -> Any:
+        response = (
+            result.get("response")
+            if isinstance(result, dict)
+            else getattr(result, "response", None)
+        )
+        if isinstance(response, dict):
+            return response.get(field, default)
+        return getattr(response, field, default)
+
+    async def _login(self, api: Any, *, initial: bool) -> None:
+        try:
+            result = await asyncio.wait_for(
+                api.login(refresh_token=self.refresh_token),
+                timeout=self.timeout,
+            )
+        except Exception as exc:
+            if initial:
+                close = getattr(api, "close", None)
+                if callable(close):
+                    close_result = close()
+                    if asyncio.iscoroutine(close_result):
+                        await close_result
+            raise ProviderError("Pixiv 登录失败") from exc
+
+        lifetime = self._token_field(
+            result,
+            "expires_in",
+            self.DEFAULT_TOKEN_LIFETIME_SECONDS,
+        )
+        try:
+            lifetime = max(1, int(lifetime))
+        except (TypeError, ValueError):
+            lifetime = self.DEFAULT_TOKEN_LIFETIME_SECONDS
+        self._token_expires_at = time.monotonic() + max(
+            1,
+            lifetime - self.TOKEN_REFRESH_MARGIN_SECONDS,
+        )
+
+        # pixivpy-async 更新 api.refresh_token 时，必须把轮换后的值用于下次登录，
+        # 并写回 AstrBot 配置，避免插件重启后继续使用已经轮换的旧 token。
+        rotated_token = str(getattr(api, "refresh_token", "") or "").strip()
+        rotated_token = rotated_token or str(
+            self._token_field(result, "refresh_token", "") or ""
+        ).strip()
+        if rotated_token and rotated_token != self.refresh_token:
+            self.refresh_token = rotated_token
+            if self.on_refresh_token is not None:
+                self.on_refresh_token(rotated_token)
 
     async def _get_api(self) -> Any:
         if not self.refresh_token:
@@ -239,7 +302,11 @@ class PixivProvider:
             if self._closed:
                 raise ProviderError("Pixiv 客户端已经关闭")
             if self._api is not None:
+                if time.monotonic() < self._token_expires_at:
+                    return self._api
+                await self._login(self._api, initial=False)
                 return self._api
+
             try:
                 from pixivpy_async import AppPixivAPI
             except ImportError as exc:
@@ -251,18 +318,7 @@ class PixivProvider:
                     raise ConfigurationError("Pixiv API 代理仅支持 http:// 地址")
                 kwargs["proxy"] = self.api_proxy
             api = AppPixivAPI(**kwargs)
-            try:
-                await asyncio.wait_for(
-                    api.login(refresh_token=self.refresh_token),
-                    timeout=self.timeout,
-                )
-            except Exception as exc:
-                close = getattr(api, "close", None)
-                if callable(close):
-                    result = close()
-                    if asyncio.iscoroutine(result):
-                        await result
-                raise ProviderError("Pixiv 登录失败") from exc
+            await self._login(api, initial=True)
             self._api = api
             return api
 

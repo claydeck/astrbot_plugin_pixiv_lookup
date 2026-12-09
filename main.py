@@ -341,6 +341,32 @@ class PixivLookupPlugin(Star):
                 return group[key]
         return self.config.get(key, default)
 
+    def _persist_pixiv_refresh_token(self, token: str) -> None:
+        """保存 Pixiv OAuth 轮换后的 refresh token，不记录凭据内容。"""
+
+        try:
+            group_name = CONFIG_KEY_GROUP.get("pixiv_refresh_token")
+            if group_name:
+                group = self.config.get(group_name, {})
+                updated_group = dict(group) if isinstance(group, Mapping) else {}
+                updated_group["pixiv_refresh_token"] = token
+                self.config[group_name] = updated_group
+            else:
+                self.config["pixiv_refresh_token"] = token
+
+            save_config = getattr(self.config, "save_config", None)
+            persisted = False
+            if callable(save_config):
+                save_config()
+                persisted = True
+        except Exception as exc:
+            logger.warning(
+                "[PixivLookup] Pixiv refresh token 保存失败: "
+                f"error_type={type(exc).__name__}"
+            )
+            return
+        logger.info(f"[PixivLookup] Pixiv refresh token 已轮换: persisted={persisted}")
+
     def _cfg_str(self, key: str, default: str = "") -> str:
         return str(self._cfg_value(key, default) or default).strip()
 
@@ -533,6 +559,7 @@ class PixivLookupPlugin(Star):
             refresh_token=self._cfg_str("pixiv_refresh_token"),
             api_proxy=self._cfg_str("pixiv_api_proxy"),
             timeout=timeout,
+            on_refresh_token=self._persist_pixiv_refresh_token,
         )
         self.image_proxy = PixivImageProxy(
             primary_host=self._cfg_str("primary_image_proxy", "i.pixiv.re"),

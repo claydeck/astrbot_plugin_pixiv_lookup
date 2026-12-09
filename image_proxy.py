@@ -98,6 +98,7 @@ class PixivImageProxy:
                     content_type=content_type,
                     quality=quality,
                     proxy_host=host,
+                    source_url=url,
                 )
         # Python 3.10 中 asyncio.TimeoutError 与内置 TimeoutError 尚不是同一类型，
         # 两者都捕获才能把不同 Python 版本的网络超时统一转换为插件错误。

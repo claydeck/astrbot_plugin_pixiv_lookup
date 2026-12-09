@@ -96,6 +96,7 @@ class DownloadedImage:
     content_type: str
     quality: str
     proxy_host: str
+    source_url: str = ""
 
 
 @dataclass(slots=True, frozen=True)
