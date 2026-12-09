@@ -195,7 +195,7 @@
           "date_asc",
           "popular_desc"
         ],
-        "hint": "日期降序、日期升序或热门排序。热门排序可能需要 Pixiv 会员，失败时改用日期降序。"
+        "hint": "决定 Pixiv 返回的搜索结果顺序。热门排序可能需要 Pixiv 会员，失败时改用日期降序。只输入标签时，在搜索首页符合当前会话策略的作品中随机抽取。"
       },
       "tag_popular_fallback_enabled": {
         "description": "追加 users入り 收藏标签",

@@ -222,7 +222,7 @@ def parse_tag_command_args(
         raise ValueError("请至少提供一个标签，不能只填写数字参数。")
 
     number = 1
-    mode = "pick"
+    mode = "pick" if controls else "random"
     page = 1
     parse_notice = ""
     if len(controls) == 1:

@@ -629,12 +629,12 @@ class PixivLookupPlugin(Star):
             f"说明：标签可用空格、中英文逗号分隔；普通标签必须包含，+标签为可选，"
             f"-标签会被排除。0/pick 返回当前搜索页第 N 项，1/latest 返回前 N 项"
             f"（最多 20 项）；每个搜索页最多 60 项。带空格的英文短语必须使用英文"
-            f"引号。省略参数时返回第 1 页第 1 项。\n"
+            f"引号。省略数字参数时，从第 1 页符合当前会话策略的作品中随机发送 1 张。\n"
             f"示例：{tag} 黑发\n"
             f"      {tag} \"black hair\"\n"
             f"      {tag} 黑发 +蓝发 -R18\n"
             f"      {tag} 黑发 3 1 2\n"
-            f"      {tag} 黑发 2 2（按默认 pick 查询第 2 页第 2 项）\n"
+            f"      {tag} 黑发 2 2（按 pick 查询第 2 页第 2 项）\n"
             f"提示：标签或画师查询遇到多图作品时只发送首图，其他图片使用 "
             f"{artwork} <作品ID> <图片页码> 查询。\n\n"
             f"5. 查看本帮助\n"
@@ -1186,7 +1186,9 @@ class PixivLookupPlugin(Star):
                 *(f"-{item}" for item in query.excluded_tags),
             ],
         )
-        mode_text = "最新结果" if query.mode == "latest" else f"第 {query.number} 项"
+        mode_text = {"latest": "最新结果", "random": "随机抽取"}.get(
+            query.mode, f"第 {query.number} 项",
+        )
         return (
             f"标签：{input_tags}\n"
             f"实际搜索词：{used_word}\n"
@@ -1282,7 +1284,9 @@ class PixivLookupPlugin(Star):
                 yield event.plain_result(notice)
                 return
 
-            if tag_query.mode == "pick":
+            if tag_query.mode == "random":
+                selected = list(result.entries)
+            elif tag_query.mode == "pick":
                 if tag_query.number > len(result.entries):
                     yield event.plain_result(
                         f"第 {tag_query.page} 页只有 {len(result.entries)} 个符合条件的作品，"
@@ -1312,6 +1316,8 @@ class PixivLookupPlugin(Star):
             metadata_failed: list[str] = []
             download_failed: list[str] = []
             preferred_quality = self._cfg_str("image_size", "large")
+            session_policy = self._session_policy(event)
+            eligible = []
 
             for entry in selected:
                 id_text = str(entry.illust_id) if entry.illust_id is not None else "未知ID"
@@ -1319,8 +1325,7 @@ class PixivLookupPlugin(Star):
                 if artwork is None:
                     metadata_failed.append(id_text)
                     continue
-                rejection = self._rejection_reason(artwork, event)
-                if rejection:
+                if session_policy.rejection_reason(artwork):
                     blocked.append(f"{artwork.illust_id}（{artwork.rating.display_name}）")
                     if self.file_logs:
                         self.file_logs.info(
@@ -1329,11 +1334,17 @@ class PixivLookupPlugin(Star):
                             rating=artwork.rating.value,
                         )
                     continue
+                eligible.append((entry, artwork))
+
+            if tag_query.mode == "random" and eligible:
+                eligible = random.sample(eligible, 1)
+
+            for entry, artwork in eligible:
                 try:
                     # 标签搜索的最后一个数字是搜索结果页，多图作品固定发送首图。
                     image = await self.image_proxy.fetch(artwork.pages[0], preferred_quality)
                 except (ImageDownloadError, MetadataError):
-                    download_failed.append(id_text)
+                    download_failed.append(str(artwork.illust_id))
                     continue
 
                 page_text = (
@@ -1352,10 +1363,11 @@ class PixivLookupPlugin(Star):
                 else:
                     safe_items.append(item)
 
-            if blocked:
-                problems.append("因分级或屏蔽词设置跳过：" + "、".join(blocked))
-            if metadata_failed:
-                problems.append("元数据异常：" + "、".join(metadata_failed))
+            if tag_query.mode != "random" or not eligible:
+                if blocked:
+                    problems.append("因分级或屏蔽词设置跳过：" + "、".join(blocked))
+                if metadata_failed:
+                    problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
 
@@ -1408,7 +1420,9 @@ class PixivLookupPlugin(Star):
 
             if problems:
                 prefix = ""
-                if blocked and not (safe_items or sensitive_items):
+                if (blocked and not (safe_items or sensitive_items)) or (
+                    tag_query.mode == "random" and not eligible
+                ):
                     prefix = self._tag_header(
                         tag_query,
                         used_word,

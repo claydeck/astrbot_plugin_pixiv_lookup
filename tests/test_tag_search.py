@@ -16,7 +16,12 @@ def test_parse_tag_separators_signs_and_builtin_aliases():
     assert query.translated_required_tags == ("黒髪", "アズールレーン")
     assert query.translated_optional_tags == ("アーミヤ(アークナイツ)",)
     assert query.translated_excluded_tags == ("R18",)
-    assert query.number == 1 and query.mode == "pick" and query.page == 1
+    assert query.number == 1 and query.mode == "random" and query.page == 1
+
+
+def test_parse_explicit_number_uses_pick_but_no_number_is_random():
+    assert parse_tag_command_args("黑发").mode == "random"
+    assert parse_tag_command_args("黑发 2").mode == "pick"
 
 
 def test_parse_missing_mode_treats_second_numeric_suffix_as_page():

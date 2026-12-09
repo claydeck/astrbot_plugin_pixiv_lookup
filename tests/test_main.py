@@ -737,6 +737,48 @@ async def test_tag_lookup_uses_aliases_search_page_and_sends_first_artwork_page(
 
 
 @pytest.mark.anyio
+async def test_tag_lookup_randomly_selects_one_entry_allowed_by_session_policy(monkeypatch):
+    first = replace(make_artwork(), illust_id=701)
+    second = replace(make_artwork(), illust_id=702)
+    r18 = replace(make_artwork(Rating.R18), illust_id=703)
+    blocked = replace(make_artwork(), illust_id=704, tags=("猫",))
+    page = TagSearchPage(
+        tuple(
+            TagSearchEntry(index, artwork.illust_id, artwork)
+            for index, artwork in enumerate((first, second, r18, blocked), 1)
+        ),
+        1,
+        True,
+        "黑发",
+    )
+    umo = "onebot:GroupMessage:123"
+    plugin = PixivLookupPlugin(
+        object(),
+        {"session_policies": [{"sessions": [umo], "r18_enabled": False, "custom_terms": ["猫"]}]},
+    )
+    plugin.provider = FakeProvider(first, tag_page=page)
+    plugin.image_proxy = FakeProxy()
+    plugin.sender = FakeSender()
+
+    def select_last(candidates, count):
+        assert [artwork.illust_id for _, artwork in candidates] == [701, 702]
+        assert count == 1
+        return candidates[-1:]
+
+    monkeypatch.setattr("astrbot_plugin_pixiv_lookup.main.random.sample", select_last)
+
+    results = [item async for item in plugin.tag_lookup(FakeEvent(umo), "黑发")]
+
+    assert results == []
+    assert plugin.provider.tag_calls[0][1]["page"] == 1
+    assert len(plugin.image_proxy.calls) == 1
+    (header, items, _), = plugin.sender.batch_calls
+    assert "模式：随机抽取" in header
+    assert len(items) == 1
+    assert "Pixiv 702" in items[0].page_text
+
+
+@pytest.mark.anyio
 async def test_tag_lookup_all_blocked_returns_tag_summary_without_image():
     artwork = replace(make_artwork(Rating.R18), illust_id=702)
     page = TagSearchPage((TagSearchEntry(1, 702, artwork),), 1, True, "黒髪")
