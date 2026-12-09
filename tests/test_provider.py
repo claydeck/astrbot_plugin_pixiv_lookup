@@ -21,6 +21,13 @@ from astrbot_plugin_pixiv_lookup_claydeck.provider import (
 )
 
 
+def use_api(provider, api):
+    """Attach a fake API with an unexpired token for provider operation tests."""
+    provider._api = api
+    provider._token_expires_at = float("inf")
+    return provider
+
+
 def single_illust(**overrides):
     data = {
         "id": 123456,
@@ -142,6 +149,36 @@ async def test_provider_login_detail_proxy_and_close(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_provider_refreshes_token_before_expiry_and_persists_rotation(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("astrbot_plugin_pixiv_lookup_claydeck.provider.time.monotonic", lambda: now[0])
+    persisted = []
+
+    class RefreshAPI:
+        def __init__(self):
+            self.refresh_token = None
+            self.login_calls = []
+
+        async def login(self, refresh_token):
+            self.login_calls.append(refresh_token)
+            self.refresh_token = "rotated-token"
+            return {"response": {"expires_in": 3600, "refresh_token": self.refresh_token}}
+
+    api = RefreshAPI()
+    provider = PixivProvider("original-token", "", 1, on_refresh_token=persisted.append)
+    provider._api = api
+    provider._token_expires_at = 99.0
+
+    first, second = await asyncio.gather(provider._get_api(), provider._get_api())
+
+    assert first is api and second is api
+    assert api.login_calls == ["original-token"]
+    assert provider.refresh_token == "rotated-token"
+    assert persisted == ["rotated-token"]
+    assert provider._token_expires_at == 100.0 + 3600 - 300
+
+
+@pytest.mark.anyio
 async def test_provider_requires_token_and_valid_http_proxy(monkeypatch):
     with pytest.raises(ConfigurationError):
         await PixivProvider("", "", 1).get_artwork(1)
@@ -161,7 +198,7 @@ async def test_provider_maps_timeout_not_found_and_bad_response():
         async def illust_detail(self, illust_id):
             await asyncio.Event().wait()
 
-    provider._api = TimeoutAPI()
+    use_api(provider, TimeoutAPI())
     with pytest.raises(ProviderError, match="超时"):
         await provider.get_artwork(1)
 
@@ -169,7 +206,7 @@ async def test_provider_maps_timeout_not_found_and_bad_response():
         async def illust_detail(self, illust_id):
             return {"error": {"message": "not found"}}
 
-    provider._api = NotFoundAPI()
+    use_api(provider, NotFoundAPI())
     with pytest.raises(ArtworkNotFoundError):
         await provider.get_artwork(1)
 
@@ -177,7 +214,7 @@ async def test_provider_maps_timeout_not_found_and_bad_response():
         async def illust_detail(self, illust_id):
             return []
 
-    provider._api = InvalidAPI()
+    use_api(provider, InvalidAPI())
     with pytest.raises(ProviderError, match="格式"):
         await provider.get_artwork(1)
 
@@ -213,7 +250,7 @@ async def test_artist_provider_filters_manga_deduplicates_and_paginates():
             }
 
     provider = PixivProvider("token", "", 1)
-    provider._api = ArtistAPI()
+    use_api(provider, ArtistAPI())
     result = await provider.get_artist_artworks(42, 3)
 
     assert result.profile.user_id == 42
@@ -244,7 +281,7 @@ async def test_artist_provider_pick_starts_at_requested_position():
             return {"illusts": [single_illust(id=13)], "next_url": None}
 
     provider = PixivProvider("token", "", 1)
-    provider._api = ArtistAPI()
+    use_api(provider, ArtistAPI())
     result = await provider.get_artist_artworks(42, 1, start_position=13)
 
     assert calls == [{"user_id": 42, "type": "illust", "offset": 12}]
@@ -280,7 +317,7 @@ async def test_tag_provider_builds_search_payload_and_filters_ai_and_excluded_ta
             }
 
     provider = PixivProvider("token", "", 1)
-    provider._api = TagAPI()
+    use_api(provider, TagAPI())
     result = await provider.search_tag_page(
         "黑髮",
         page=2,
@@ -331,7 +368,7 @@ async def test_tag_provider_combines_two_api_batches_into_sixty_item_page():
             }
 
     provider = PixivProvider("token", "", 1)
-    provider._api = TagAPI()
+    use_api(provider, TagAPI())
     result = await provider.search_tag_page(
         "风景",
         page=1,
@@ -358,7 +395,7 @@ async def test_tag_provider_allows_ai_when_enabled():
             }
 
     provider = PixivProvider("token", "", 1)
-    provider._api = TagAPI()
+    use_api(provider, TagAPI())
     result = await provider.search_tag_page(
         "AI",
         page=1,
@@ -380,7 +417,7 @@ async def test_artist_provider_empty_not_found_timeout_and_bad_list():
         async def user_illusts(self, **kwargs):
             return {"illusts": [], "next_url": None}
 
-    provider._api = EmptyAPI()
+    use_api(provider, EmptyAPI())
     empty = await provider.get_artist_artworks(42, 10)
     assert empty.entries == () and empty.exhausted
 
@@ -388,7 +425,7 @@ async def test_artist_provider_empty_not_found_timeout_and_bad_list():
         async def user_detail(self, artist_id):
             return {"error": {"message": "not found"}}
 
-    provider._api = NotFoundAPI()
+    use_api(provider, NotFoundAPI())
     with pytest.raises(ArtistNotFoundError):
         await provider.get_artist_artworks(42, 1)
 
@@ -396,7 +433,7 @@ async def test_artist_provider_empty_not_found_timeout_and_bad_list():
         async def user_detail(self, artist_id):
             await asyncio.Event().wait()
 
-    provider._api = TimeoutAPI()
+    use_api(provider, TimeoutAPI())
     with pytest.raises(ProviderError, match="超时"):
         await provider.get_artist_artworks(42, 1)
 
@@ -404,6 +441,6 @@ async def test_artist_provider_empty_not_found_timeout_and_bad_list():
         async def user_illusts(self, **kwargs):
             return {"illusts": None}
 
-    provider._api = BadListAPI()
+    use_api(provider, BadListAPI())
     with pytest.raises(ProviderError, match="列表格式"):
         await provider.get_artist_artworks(42, 1)

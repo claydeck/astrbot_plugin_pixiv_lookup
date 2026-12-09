@@ -118,14 +118,14 @@ def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path
     cache = tmp_path / "tag.sqlite"
     with sqlite3.connect(cache) as connection:
         connection.execute(
-            "CREATE TABLE translations (name TEXT, cn_name TEXT, en_name TEXT)"
+            "CREATE TABLE translations (name TEXT, cn_name TEXT, en_name TEXT, posts INTEGER)"
         )
         connection.executemany(
-            "INSERT INTO translations VALUES (?, ?, ?)",
+            "INSERT INTO translations VALUES (?, ?, ?, ?)",
             [
-                ("黒髪", "黑发", "black hair"),
-                ("青髪", "蓝发", "blue hair"),
-                ("別のタグ", "黑发", "another tag"),
+                ("黒髪", "黑发", "black hair", 1000),
+                ("青髪", "蓝发", "blue hair", 1200),
+                ("別のタグ", "黑发", "another tag", 1100),
             ],
         )
 
