@@ -11,3 +11,18 @@
    `python scripts/build_tag_aliases.py` 重新生成，并保留第三方许可说明。
 
 问题报告请包含 AstrBot、NapCat 和 Python 版本，以及脱敏后的插件日志。
+
+## 发布安装包
+
+分支推送和 Pull Request 使用 Python 3.12 运行测试。发布时先更新 `metadata.yaml`
+的 `version`、`main.py` 的 `PLUGIN_VERSION` 和 `pyproject.toml` 的 `version`，再为包含
+这些改动的提交创建同版本 Git 标签并推送到 fork。例如，发布 `v1.2.1`：
+
+```powershell
+git tag -a v1.2.1 -m "v1.2.1"
+git push origin refs/tags/v1.2.1
+```
+
+推送 `vX.Y.Z` 标签会运行 **Release plugin**。Python 3.12 测试和标签版本检查通过后，
+GitHub Actions 会用自带的 `GITHUB_TOKEN` 发布 Release，并附上
+`astrbot_plugin_pixiv_lookup-vX.Y.Z.zip`。安装包可从 fork 的 Releases 下载后上传到 AstrBot。
