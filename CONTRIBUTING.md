@@ -25,7 +25,7 @@ git push origin refs/tags/v1.2.1
 
 推送 `vX.Y.Z` 标签会运行 **Release plugin**。Python 3.12 测试和标签版本检查通过后，
 GitHub Actions 会用自带的 `GITHUB_TOKEN` 发布 Release，并附上
-`astrbot_plugin_pixiv_lookup-vX.Y.Z.zip`。安装包可从 fork 的 Releases 下载后上传到 AstrBot。
+`astrbot_plugin_pixiv_lookup_claydeck-vX.Y.Z.zip`。安装包可从 fork 的 Releases 下载后上传到 AstrBot。
 
 也可以在 GitHub 仓库 **Actions → Release plugin → Run workflow** 手动运行：在 `tag`
 输入框填写已经推送的版本标签（例如 `v1.2.1`）。流程会对该标签对应的提交运行测试，

@@ -3,15 +3,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from astrbot_plugin_pixiv_lookup.exceptions import ImageDownloadError, MetadataError
-from astrbot_plugin_pixiv_lookup.image_proxy import (
+from astrbot_plugin_pixiv_lookup_claydeck.exceptions import ImageDownloadError, MetadataError
+from astrbot_plugin_pixiv_lookup_claydeck.image_proxy import (
     MAX_IMAGE_BYTES,
     PixivImageProxy,
     proxy_order,
     quality_candidates,
     rewrite_image_url,
 )
-from astrbot_plugin_pixiv_lookup.models import ArtworkPage, DownloadedImage
+from astrbot_plugin_pixiv_lookup_claydeck.models import ArtworkPage, DownloadedImage
 
 
 def test_proxy_order_and_url_rewrite():
@@ -204,7 +204,7 @@ async def test_download_maps_timeout_and_http_error(monkeypatch):
 
 @pytest.mark.anyio
 async def test_download_rejects_streamed_oversize_and_close(monkeypatch):
-    monkeypatch.setattr("astrbot_plugin_pixiv_lookup.image_proxy.MAX_IMAGE_BYTES", 3)
+    monkeypatch.setattr("astrbot_plugin_pixiv_lookup_claydeck.image_proxy.MAX_IMAGE_BYTES", 3)
     session = FakeSession(FakeResponse(chunks=[b"12", b"34"]))
     proxy = PixivImageProxy("i.pixiv.re", 10)
     monkeypatch.setattr(proxy, "_get_session", lambda: session)

@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: write
     env:
-      PLUGIN_NAME: astrbot_plugin_pixiv_lookup
+      PLUGIN_NAME: astrbot_plugin_pixiv_lookup_claydeck
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v6

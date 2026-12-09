@@ -5,8 +5,8 @@ import os
 import time
 
 import pytest
-from astrbot_plugin_pixiv_lookup.recall import RecallManager
-from astrbot_plugin_pixiv_lookup.storage import PluginLogManager
+from astrbot_plugin_pixiv_lookup_claydeck.recall import RecallManager
+from astrbot_plugin_pixiv_lookup_claydeck.storage import PluginLogManager
 
 
 class FakeSender:

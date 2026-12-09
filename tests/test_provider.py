@@ -5,15 +5,15 @@ import sys
 import types
 
 import pytest
-from astrbot_plugin_pixiv_lookup.exceptions import (
+from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     ArtistNotFoundError,
     ArtworkNotFoundError,
     ConfigurationError,
     MetadataError,
     ProviderError,
 )
-from astrbot_plugin_pixiv_lookup.models import Rating
-from astrbot_plugin_pixiv_lookup.provider import (
+from astrbot_plugin_pixiv_lookup_claydeck.models import Rating
+from astrbot_plugin_pixiv_lookup_claydeck.provider import (
     PixivProvider,
     classify_rating,
     clean_caption,

@@ -7,12 +7,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from astrbot_plugin_pixiv_lookup.exceptions import (
+from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     ImageDownloadError,
     ProviderError,
 )
-from astrbot_plugin_pixiv_lookup.main import (
+from astrbot_plugin_pixiv_lookup_claydeck.main import (
     DEFAULT_ARTIST_COMMAND,
     DEFAULT_COMMAND,
     TEMP_ARTIST_COMMAND,
@@ -23,7 +23,7 @@ from astrbot_plugin_pixiv_lookup.main import (
     parse_artist_command_args,
     parse_command_args,
 )
-from astrbot_plugin_pixiv_lookup.models import (
+from astrbot_plugin_pixiv_lookup_claydeck.models import (
     ArtistArtworkEntry,
     ArtistProfile,
     ArtistWorks,
@@ -32,7 +32,7 @@ from astrbot_plugin_pixiv_lookup.models import (
     DownloadedImage,
     Rating,
 )
-from astrbot_plugin_pixiv_lookup.tag_search import TagSearchEntry, TagSearchPage
+from astrbot_plugin_pixiv_lookup_claydeck.tag_search import TagSearchEntry, TagSearchPage
 
 
 @pytest.mark.parametrize(
@@ -774,7 +774,7 @@ async def test_tag_lookup_randomly_selects_one_entry_allowed_by_session_policy(m
         assert count == 1
         return candidates[-1:]
 
-    monkeypatch.setattr("astrbot_plugin_pixiv_lookup.main.random.sample", select_last)
+    monkeypatch.setattr("astrbot_plugin_pixiv_lookup_claydeck.main.random.sample", select_last)
 
     results = [item async for item in plugin.tag_lookup(FakeEvent(umo), "黑发")]
 
@@ -1011,7 +1011,7 @@ async def test_terminate_closes_resources_and_removes_command_record(monkeypatch
 
 @pytest.mark.anyio
 async def test_tag_lookup_asks_user_to_resolve_ambiguous_translation():
-    from astrbot_plugin_pixiv_lookup.online_tag_aliases import (
+    from astrbot_plugin_pixiv_lookup_claydeck.online_tag_aliases import (
         AmbiguousTagAliasError,
     )
 

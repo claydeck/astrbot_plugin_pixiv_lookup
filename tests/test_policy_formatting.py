@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import pytest
-from astrbot_plugin_pixiv_lookup.formatting import format_artwork_info
-from astrbot_plugin_pixiv_lookup.models import Artwork, ArtworkPage, Rating
-from astrbot_plugin_pixiv_lookup.policy import R18ContentPolicy
+from astrbot_plugin_pixiv_lookup_claydeck.formatting import format_artwork_info
+from astrbot_plugin_pixiv_lookup_claydeck.models import Artwork, ArtworkPage, Rating
+from astrbot_plugin_pixiv_lookup_claydeck.policy import R18ContentPolicy
 
 
 def make_artwork(rating: Rating = Rating.SAFE) -> Artwork:

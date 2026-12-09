@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from astrbot_plugin_pixiv_lookup.models import Artwork, ArtworkPage, Rating
-from astrbot_plugin_pixiv_lookup.session_policy import resolve_session_policy
+from astrbot_plugin_pixiv_lookup_claydeck.models import Artwork, ArtworkPage, Rating
+from astrbot_plugin_pixiv_lookup_claydeck.session_policy import resolve_session_policy
 
 
 def artwork(*, rating=Rating.SAFE, tags=("猫",), translated_tags=("cat",), title="作品"):
@@ -85,7 +85,7 @@ def test_strict_mode_checks_title_but_not_caption_and_unknown_rating_stays_block
 
 
 def test_pi_uses_matching_umo_and_custom_terms():
-    from astrbot_plugin_pixiv_lookup.main import PixivLookupPlugin
+    from astrbot_plugin_pixiv_lookup_claydeck.main import PixivLookupPlugin
 
     plugin = PixivLookupPlugin(
         object(),
@@ -123,7 +123,7 @@ def test_recall_switch_can_skip_scheduling_without_changing_content_policy():
 
 @pytest.mark.anyio
 async def test_session_recall_override_controls_scheduling():
-    from astrbot_plugin_pixiv_lookup.main import PixivLookupPlugin
+    from astrbot_plugin_pixiv_lookup_claydeck.main import PixivLookupPlugin
 
     class Recall:
         def __init__(self):

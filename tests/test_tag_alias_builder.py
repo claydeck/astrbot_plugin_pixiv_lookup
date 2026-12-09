@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from astrbot_plugin_pixiv_lookup.tag_search import BuiltinTagAliasProvider
+from astrbot_plugin_pixiv_lookup_claydeck.tag_search import BuiltinTagAliasProvider
 
 from scripts.build_tag_aliases import (
     SELECTED_TARGETS,

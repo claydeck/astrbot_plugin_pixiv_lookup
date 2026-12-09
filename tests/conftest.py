@@ -17,9 +17,9 @@ import pytest
 # GitHub Actions 的检出目录名称不应影响导入。AstrBot 安装后会把插件目录作为
 # 包导入；单元测试在仓库根执行时，在这里构造同名包以复现该加载方式。
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-plugin_package = types.ModuleType("astrbot_plugin_pixiv_lookup")
+plugin_package = types.ModuleType("astrbot_plugin_pixiv_lookup_claydeck")
 plugin_package.__path__ = [str(PACKAGE_ROOT)]
-sys.modules.setdefault("astrbot_plugin_pixiv_lookup", plugin_package)
+sys.modules.setdefault("astrbot_plugin_pixiv_lookup_claydeck", plugin_package)
 
 
 @pytest.fixture

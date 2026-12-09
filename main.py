@@ -37,7 +37,7 @@ from .session_policy import resolve_session_policy
 from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
-PLUGIN_NAME = "astrbot_plugin_pixiv_lookup"
+PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
 PLUGIN_VERSION = "v1.2.1"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
@@ -563,16 +563,22 @@ class PixivLookupPlugin(Star):
     ) -> None:
         """只记录安全的异常类型和成功批次数，不写图片或 OneBot 载荷。"""
 
-        if self.file_logs is None:
-            return
         cause = exc.__cause__
-        self.file_logs.warning(
-            "batch_message_send_failed",
-            query_type=query_type,
-            content_type=content_type,
-            confirmed_messages=len(exc.message_ids),
-            error_type=type(cause).__name__ if cause is not None else type(exc).__name__,
+        error_type = type(cause).__name__ if cause is not None else type(exc).__name__
+        confirmed_messages = len(exc.message_ids)
+        logger.warning(
+            "[PixivLookup] 批量图片发送失败: "
+            f"query_type={query_type} content_type={content_type} "
+            f"confirmed_messages={confirmed_messages} error_type={error_type}"
         )
+        if self.file_logs is not None:
+            self.file_logs.warning(
+                "batch_message_send_failed",
+                query_type=query_type,
+                content_type=content_type,
+                confirmed_messages=confirmed_messages,
+                error_type=error_type,
+            )
 
     async def _schedule_recalls(
         self,

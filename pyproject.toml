@@ -1,19 +1,19 @@
 [project]
-name = "astrbot-plugin-pixiv-lookup"
+name = "astrbot-plugin-pixiv-lookup-claydeck"
 version = "1.2.1"
 description = "AstrBot Pixiv artwork, artist and tag lookup plugin for aiocqhttp/NapCat"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "qiansaw" }]
+authors = [{ name = "claydeck" }]
 dependencies = [
   "pixivpy-async>=1.2.14,<2",
   "aiohttp>=3.9,<4",
 ]
 
 [project.urls]
-Repository = "https://github.com/qianciso/astrbot_plugin_pixiv_lookup"
-Issues = "https://github.com/qianciso/astrbot_plugin_pixiv_lookup/issues"
+Repository = "https://github.com/claydeck/astrbot_plugin_pixiv_lookup"
+Issues = "https://github.com/claydeck/astrbot_plugin_pixiv_lookup/issues"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

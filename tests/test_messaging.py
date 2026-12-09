@@ -3,16 +3,16 @@ from __future__ import annotations
 import base64
 
 import pytest
-from astrbot_plugin_pixiv_lookup.exceptions import (
+from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     MessageSendError,
 )
-from astrbot_plugin_pixiv_lookup.messaging import (
+from astrbot_plugin_pixiv_lookup_claydeck.messaging import (
     OneBotMessageSender,
     extract_message_id,
     split_artwork_items,
 )
-from astrbot_plugin_pixiv_lookup.models import ArtworkMessageItem, DownloadedImage
+from astrbot_plugin_pixiv_lookup_claydeck.models import ArtworkMessageItem, DownloadedImage
 
 
 class FakeBot:
@@ -219,7 +219,7 @@ async def test_batch_partial_failure_preserves_previous_message_ids(monkeypatch)
                 raise response
             return response
 
-    monkeypatch.setattr("astrbot_plugin_pixiv_lookup.messaging.MAX_BATCH_MESSAGE_BYTES", 3)
+    monkeypatch.setattr("astrbot_plugin_pixiv_lookup_claydeck.messaging.MAX_BATCH_MESSAGE_BYTES", 3)
     event = FakeEvent()
     event.bot = SequenceBot()
     with pytest.raises(BatchMessageSendError) as error:

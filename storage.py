@@ -16,7 +16,7 @@ class PluginLogManager:
         self.log_dir = data_dir / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.retention_days = max(1, min(int(retention_days), 30))
-        self.logger = logging.getLogger(f"astrbot_plugin_pixiv_lookup.file.{id(self)}")
+        self.logger = logging.getLogger(f"astrbot_plugin_pixiv_lookup_claydeck.file.{id(self)}")
         self.logger.setLevel(logging.INFO)
         self.logger.propagate = False
         self._handler = TimedRotatingFileHandler(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from astrbot_plugin_pixiv_lookup.tag_search import (
+from astrbot_plugin_pixiv_lookup_claydeck.tag_search import (
     BuiltinTagAliasProvider,
     parse_tag_command_args,
 )
@@ -110,7 +110,7 @@ def test_invalid_tag_queries_are_rejected(raw):
 def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path):
     import sqlite3
 
-    from astrbot_plugin_pixiv_lookup.online_tag_aliases import (
+    from astrbot_plugin_pixiv_lookup_claydeck.online_tag_aliases import (
         AmbiguousTagAliasError,
         OnlineTagAliasProvider,
     )
@@ -139,7 +139,7 @@ def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path
 
 
 def test_online_tag_dictionary_keeps_builtin_fallback_without_cache(tmp_path):
-    from astrbot_plugin_pixiv_lookup.online_tag_aliases import OnlineTagAliasProvider
+    from astrbot_plugin_pixiv_lookup_claydeck.online_tag_aliases import OnlineTagAliasProvider
 
     provider = OnlineTagAliasProvider(tmp_path / "missing.sqlite")
     assert provider.translate("黑发") == "黒髪"
