@@ -1,6 +1,6 @@
 [project]
 name = "astrbot-plugin-pixiv-lookup-claydeck"
-version = "1.2.4"
+version = "1.2.5"
 description = "AstrBot Pixiv artwork, artist and tag lookup plugin for OneBot 11"
 readme = "README.md"
 requires-python = ">=3.10"
