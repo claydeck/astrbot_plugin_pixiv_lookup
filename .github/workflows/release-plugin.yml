@@ -4,16 +4,25 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish (for example v1.2.1)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-plugin-${{ github.ref }}
+  group: release-plugin-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   test:
     uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ inputs.tag || github.sha }}
 
   release:
     needs: test
@@ -22,16 +31,21 @@ jobs:
       contents: write
     env:
       PLUGIN_NAME: astrbot_plugin_pixiv_lookup
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.tag || github.sha }}
           persist-credentials: false
 
       - name: Check version and build plugin ZIP
         shell: bash
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must use vX.Y.Z format: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
           metadata_version=$(awk '$1 == "version:" { print $2; exit }' metadata.yaml)
           if [[ "$RELEASE_TAG" != "$metadata_version" ]]; then
             echo "Tag $RELEASE_TAG does not match metadata.yaml version $metadata_version" >&2
@@ -44,10 +58,16 @@ jobs:
             ./*.py _conf_schema.json metadata.yaml requirements.txt tag_aliases.tsv \
             README.md LICENSE THIRD_PARTY_NOTICES.md third_party/
 
-      - name: Publish GitHub Release
+      - name: Publish or update GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" "$PLUGIN_NAME-$RELEASE_TAG.zip" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          archive="$PLUGIN_NAME-$RELEASE_TAG.zip"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$archive" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$archive" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
