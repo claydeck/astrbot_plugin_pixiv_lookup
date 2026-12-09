@@ -45,6 +45,12 @@
         "default": true,
         "hint": "开启时作品信息和图片组成 QQ 合并聊天记录；关闭时作为普通消息发送。"
       },
+      "image_proxy_enabled": {
+        "description": "启用图片反代",
+        "type": "bool",
+        "default": true,
+        "hint": "开启时通过反代下载图片。关闭时直接连接 Pixiv 官方图片域名 i.pximg.net，需要插件所在环境可以访问该域名。"
+      },
       "primary_image_proxy": {
         "description": "首选图片反代",
         "type": "string",
@@ -53,7 +59,7 @@
           "i.pixiv.re",
           "i.pixiv.nl"
         ],
-        "hint": "首选失败后自动尝试另一个反代；不会回退到 i.pximg.net 直连。"
+        "hint": "启用图片反代时生效。首选反代失败后尝试另一个反代。"
       },
       "request_timeout": {
         "description": "网络请求超时（秒）",
@@ -64,7 +70,7 @@
           "max": 120,
           "step": 5
         },
-        "hint": "用于 Pixiv 登录、元数据请求和图片反代下载。"
+        "hint": "用于 Pixiv 登录、元数据请求和图片下载。"
       },
       "log_retention_days": {
         "description": "插件日志保留天数",

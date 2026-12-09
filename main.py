@@ -63,6 +63,7 @@ CONFIG_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "keyword_match_mode",
         "image_size",
         "send_as_forward",
+        "image_proxy_enabled",
         "primary_image_proxy",
         "request_timeout",
         "log_retention_days",
@@ -481,6 +482,7 @@ class PixivLookupPlugin(Star):
         self.image_proxy = PixivImageProxy(
             primary_host=self._cfg_str("primary_image_proxy", "i.pixiv.re"),
             timeout=timeout,
+            proxy_enabled=self._cfg_bool("image_proxy_enabled", True),
         )
         self.recall_manager = RecallManager(
             self.sender,
@@ -881,7 +883,7 @@ class PixivLookupPlugin(Star):
                     error_type=type(exc).__name__,
                 )
             yield event.plain_result(
-                "图片获取失败：i.pixiv.re 与 i.pixiv.nl 均不可用，或返回内容无效。",
+                "图片获取失败，请检查当前图片下载线路是否可用。",
             )
         except MessageSendError as exc:
             if self.file_logs:

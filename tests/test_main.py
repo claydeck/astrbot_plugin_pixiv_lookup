@@ -120,6 +120,7 @@ def test_config_schema_has_required_defaults_and_ranges():
         "r18_recall_seconds",
         "image_size",
         "send_as_forward",
+        "image_proxy_enabled",
         "primary_image_proxy",
         "request_timeout",
         "log_retention_days",
@@ -167,6 +168,8 @@ def test_config_schema_has_required_defaults_and_ranges():
         "medium",
         "square_medium",
     ]
+    assert global_items["image_proxy_enabled"]["type"] == "bool"
+    assert global_items["image_proxy_enabled"]["default"] is True
     assert global_items["primary_image_proxy"]["options"] == [
         "i.pixiv.re",
         "i.pixiv.nl",
@@ -177,13 +180,18 @@ def test_grouped_config_is_read_and_legacy_flat_config_is_migrated():
     grouped = PixivLookupPlugin(
         object(),
         {
-            "global_settings": {"r18_enabled": True, "image_size": "medium"},
+            "global_settings": {
+                "r18_enabled": True,
+                "image_size": "medium",
+                "image_proxy_enabled": False,
+            },
             "artist_query": {"artist_command_name": "artist", "artist_max_results": 17},
             "tag_query": {"tag_sort": "date_asc"},
         },
     )
     assert grouped._cfg_bool("r18_enabled", False) is True
     assert grouped._cfg_str("image_size") == "medium"
+    assert grouped._cfg_bool("image_proxy_enabled", True) is False
     assert grouped._configured_command("artist_command_name", "pa") == "artist"
     assert grouped._cfg_int("artist_max_results", 10, 1, 20) == 17
     assert grouped._cfg_str("tag_sort") == "date_asc"
@@ -211,6 +219,7 @@ def test_grouped_config_is_read_and_legacy_flat_config_is_migrated():
     assert legacy["artist_query"]["artist_command_name"] == "artist"
     assert legacy["tag_query"]["tag_sort"] == "date_asc"
     assert migrated._cfg_bool("r18_enabled", False) is True
+    assert migrated._cfg_bool("image_proxy_enabled", True) is True
 
 
 def test_v12_version_metadata_and_readme_notice_are_synchronized():

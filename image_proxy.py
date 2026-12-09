@@ -1,4 +1,4 @@
-"""限定 Pixiv 图片反代的下载实现。"""
+"""从白名单反代或 Pixiv 官方图片域名下载图片。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import aiohttp
 from .exceptions import ImageDownloadError, ImageTooLargeError, MetadataError
 from .models import ArtworkPage, DownloadedImage
 
-ALLOWED_SOURCE_HOSTS = frozenset({"i.pximg.net", "i.pixiv.re", "i.pixiv.nl"})
+PIXIV_IMAGE_HOST = "i.pximg.net"
 ALLOWED_PROXY_HOSTS = ("i.pixiv.re", "i.pixiv.nl")
+ALLOWED_SOURCE_HOSTS = frozenset((PIXIV_IMAGE_HOST, *ALLOWED_PROXY_HOSTS))
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
 QUALITY_FALLBACKS: dict[str, tuple[str, ...]] = {
     "original": ("original", "large", "medium", "square_medium"),
@@ -38,8 +39,8 @@ def rewrite_image_url(source_url: str, proxy_host: str) -> str:
     source_host = (parsed.hostname or "").casefold()
     if parsed.scheme != "https" or source_host not in ALLOWED_SOURCE_HOSTS:
         raise MetadataError("图片地址不是允许的 Pixiv 图片主机")
-    if proxy_host not in ALLOWED_PROXY_HOSTS:
-        raise MetadataError("图片反代主机不在允许列表中")
+    if proxy_host not in ALLOWED_SOURCE_HOSTS:
+        raise MetadataError("图片下载主机不在允许列表中")
     return urlunsplit(("https", proxy_host, parsed.path, parsed.query, ""))
 
 
@@ -49,10 +50,10 @@ def quality_candidates(page: ArtworkPage, preferred: str) -> list[tuple[str, str
 
 
 class PixivImageProxy:
-    """通过 i.pixiv.re/i.pixiv.nl 下载并校验图片。"""
+    """按配置选择白名单主机，下载并校验图片。"""
 
-    def __init__(self, primary_host: str, timeout: float) -> None:
-        self.hosts = proxy_order(primary_host)
+    def __init__(self, primary_host: str, timeout: float, *, proxy_enabled: bool = True) -> None:
+        self.hosts = proxy_order(primary_host) if proxy_enabled else (PIXIV_IMAGE_HOST,)
         self.timeout = timeout
         self._session: aiohttp.ClientSession | None = None
 
@@ -72,14 +73,14 @@ class PixivImageProxy:
                     "Referer": "https://www.pixiv.net/",
                     "Accept": "image/*",
                 },
-                # 不跟随反代返回的跳转，避免响应把下载引向未授权主机。
+                # 不跟随跳转，避免响应把下载引向未授权主机。
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
-                    raise ImageDownloadError(f"反代返回 HTTP {response.status}")
+                    raise ImageDownloadError(f"图片服务器返回 HTTP {response.status}")
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
                 if not content_type.casefold().startswith("image/"):
-                    raise ImageDownloadError("反代响应不是图片")
+                    raise ImageDownloadError("图片服务器返回了非图片内容")
                 if response.content_length and response.content_length > MAX_IMAGE_BYTES:
                     raise ImageTooLargeError("图片超过 50 MiB")
 
@@ -91,7 +92,7 @@ class PixivImageProxy:
                         raise ImageTooLargeError("图片超过 50 MiB")
                     chunks.append(chunk)
                 if not chunks:
-                    raise ImageDownloadError("反代返回了空图片")
+                    raise ImageDownloadError("图片服务器返回了空图片")
                 return DownloadedImage(
                     data=b"".join(chunks),
                     content_type=content_type,
@@ -101,7 +102,7 @@ class PixivImageProxy:
         # Python 3.10 中 asyncio.TimeoutError 与内置 TimeoutError 尚不是同一类型，
         # 两者都捕获才能把不同 Python 版本的网络超时统一转换为插件错误。
         except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError) as exc:
-            raise ImageDownloadError("反代网络请求失败") from exc
+            raise ImageDownloadError("图片下载网络请求失败") from exc
 
     async def fetch(self, page: ArtworkPage, preferred_quality: str) -> DownloadedImage:
         candidates = quality_candidates(page, preferred_quality)
@@ -118,7 +119,7 @@ class PixivImageProxy:
                     failures.append(type(exc).__name__)
                     continue
         summary = ",".join(failures[-4:]) or "no_candidate"
-        raise ImageDownloadError(f"所有图片反代均不可用 ({summary})")
+        raise ImageDownloadError(f"没有可用的图片下载地址 ({summary})")
 
     async def close(self) -> None:
         if self._session is not None and not self._session.closed:

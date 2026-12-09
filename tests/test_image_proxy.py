@@ -21,6 +21,10 @@ def test_proxy_order_and_url_rewrite():
     assert url == "https://i.pixiv.re/path/image.jpg?x=1"
     with pytest.raises(MetadataError):
         rewrite_image_url("https://example.com/image.jpg", "i.pixiv.re")
+    with pytest.raises(MetadataError):
+        rewrite_image_url("https://example.com/image.jpg", "i.pximg.net")
+    with pytest.raises(MetadataError):
+        rewrite_image_url("https://i.pximg.net/image.jpg", "example.com")
 
 
 def test_quality_candidates_only_downgrade():
@@ -94,6 +98,38 @@ class FakeSession:
 
     async def close(self):
         self.closed = True
+
+
+@pytest.mark.anyio
+async def test_fetch_without_proxy_uses_only_pixiv_host_and_can_downgrade(monkeypatch):
+    proxy = PixivImageProxy("i.pixiv.nl", 10, proxy_enabled=False)
+    calls = []
+
+    class DirectSession:
+        def get(self, url, *, headers, allow_redirects):
+            assert headers["Referer"] == "https://www.pixiv.net/"
+            assert allow_redirects is False
+            calls.append(url)
+            return FakeResponse(status=302 if url.endswith("/original.jpg") else 200)
+
+    monkeypatch.setattr(proxy, "_get_session", DirectSession)
+    image = await proxy.fetch(
+        ArtworkPage(
+            1,
+            {
+                "original": "https://i.pximg.net/original.jpg",
+                "large": "https://i.pixiv.re/large.jpg?x=1",
+            },
+        ),
+        "original",
+    )
+
+    assert calls == [
+        "https://i.pximg.net/original.jpg",
+        "https://i.pximg.net/large.jpg?x=1",
+    ]
+    assert image.proxy_host == "i.pximg.net"
+    assert image.quality == "large"
 
 
 @pytest.mark.anyio
