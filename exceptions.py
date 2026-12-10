@@ -55,9 +55,11 @@ class BatchMessageSendError(MessageSendError):
         action: str = "",
         image_count: int = 0,
         duration_ms: int = 0,
+        diagnostics: dict[str, object] | None = None,
     ) -> None:
         super().__init__(message)
         self.message_ids = message_ids
         self.action = action
         self.image_count = image_count
         self.duration_ms = duration_ms
+        self.diagnostics = diagnostics if diagnostics is not None else {}

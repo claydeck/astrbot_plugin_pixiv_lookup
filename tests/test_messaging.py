@@ -268,6 +268,30 @@ async def test_batch_forward_records_action_and_does_not_retry_timeout():
     assert error.value.image_count == 2
     assert error.value.duration_ms >= 0
     assert error.value.message_ids == ()
+    assert error.value.diagnostics["stage"] == "call_action"
+
+
+@pytest.mark.anyio
+async def test_batch_failure_diagnostics_distinguish_build_and_missing_message_id(monkeypatch):
+    sender = OneBotMessageSender()
+    event = FakeEvent()
+    event.bot.response = {"status": "ok", "retcode": 0, "data": {}}
+    items = [batch_item()]
+    with pytest.raises(BatchMessageSendError) as missing_id:
+        await sender.send_artworks(event, "信息", items, as_forward=True)
+    assert missing_id.value.diagnostics["stage"] == "response"
+    assert missing_id.value.diagnostics["status"] == "ok"
+    assert missing_id.value.diagnostics["retcode"] == 0
+
+    def invalid_node(*_args):
+        raise ValueError("invalid node")
+
+    monkeypatch.setattr(sender, "_forward_node", invalid_node)
+    with pytest.raises(BatchMessageSendError) as build_failure:
+        await sender.send_artworks(event, "信息", items, as_forward=True)
+    assert build_failure.value.diagnostics["stage"] == "build_payload"
+    assert isinstance(build_failure.value.__cause__, ValueError)
+    assert len(event.bot.calls) == 1
 
 
 @pytest.mark.anyio

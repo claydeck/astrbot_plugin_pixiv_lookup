@@ -392,6 +392,8 @@ def test_send_error_details_use_sanitized_exception_when_no_onebot_result():
     }
     assert _safe_send_error_text("x" * 3000) == "x" * 512
     assert _safe_send_error_text("error file=base64://cHJpdmF0ZQ==") == "error file=[image]"
+    assert _safe_send_error_text("error at /app/data/image.jpg") == "error at [path]"
+    assert _safe_send_error_text("QQ account 123456789") == "QQ account [id]"
 
 
 def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypatch):
@@ -575,13 +577,29 @@ class FakeEvent:
 
 
 @pytest.mark.anyio
-async def test_random_two_artworks_are_sent_in_one_forward_card():
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_random_two_artworks_are_sent_in_one_forward_card(monkeypatch, timeout):
+    from astrbot.api import logger
+
+    console = []
+    monkeypatch.setattr(logger, "info", console.append)
+    monkeypatch.setattr(logger, "warning", console.append)
+
+    class ActionFailed(Exception):
+        result = {
+            "status": "failed",
+            "retcode": 100,
+            "wording": "send reply 592 timed out after 15000 ms",
+        }
+
     class ForwardBot:
         def __init__(self):
             self.calls = []
 
         async def call_action(self, action, **payload):
             self.calls.append((action, payload))
+            if timeout:
+                raise ActionFailed()
             return {"message_id": 88}
 
     class OneBotEvent(FakeEvent):
@@ -600,10 +618,35 @@ async def test_random_two_artworks_are_sent_in_one_forward_card():
     plugin = PixivLookupPlugin(object(), {"pixiv_refresh_token": "test-token"})
     plugin.provider = RecommendedProvider()
     plugin.image_proxy = FakeProxy()
+    plugin.file_logs = FakeLog()
 
     results = [result async for result in plugin.pixiv_random(event, "2")]
 
-    assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
+    request, outcome = [line for line in console if "send_id=" in line]
+    send_id = next(field for field in request.split() if field.startswith("send_id="))
+    assert send_id in outcome
+    assert "node_count=2 node_fields=user_id,nickname,content" in request
+    assert "image_bytes=5,5" in request
+    assert "base64_images=2 url_images=0 base64_bytes=16" in request
+    assert "target_suffix=***0001" in request
+    for log in console:
+        assert "base64://" not in log
+        assert "https://" not in log
+        assert "10001" not in log
+    if timeout:
+        assert "送达状态未知" in results[0]
+        assert "OneBot 报告等待发送回复超时" in outcome
+        assert 'wording="send reply 592 timed out after 15000 ms"' in outcome
+        assert "adapter_reply_id=592 reported_timeout_ms=15000" in outcome
+        failure = next(
+            item[2] for item in plugin.file_logs.events if item[1] == "batch_message_send_failed"
+        )
+        assert failure["stage"] == "call_action"
+        assert failure["send_id"] == send_id.removeprefix("send_id=")
+        assert failure["reported_timeout_ms"] == 15000
+    else:
+        assert "stage=confirmed" in outcome
+        assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
     (action, payload), = event.bot.calls
     assert action == "send_group_forward_msg"
     assert payload["group_id"] == 10001

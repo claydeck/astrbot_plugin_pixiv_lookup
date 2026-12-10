@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import time
 from typing import Any
+from uuid import uuid4
+
+from astrbot.api import logger
 
 from .exceptions import BatchMessageSendError, MessageSendError, MetadataError
 from .image_proxy import rewrite_image_url
@@ -156,9 +159,16 @@ class OneBotMessageSender:
         if not items:
             return ()
         bot = getattr(event, "bot", None)
-        if bot is None or not hasattr(bot, "call_action"):
-            raise MessageSendError("当前事件没有可用的 OneBot 客户端")
-        is_group, target_id, routing = self._routing(event)
+        try:
+            if bot is None or not hasattr(bot, "call_action"):
+                raise MessageSendError("当前事件没有可用的 OneBot 客户端")
+            is_group, target_id, routing = self._routing(event)
+        except MessageSendError as exc:
+            raise BatchMessageSendError(
+                "无法确定 OneBot 批量发送路由",
+                image_count=len(items),
+                diagnostics={"send_id": uuid4().hex[:12], "stage": "routing"},
+            ) from exc
         # 合并转发一次提交一张卡片；卡片内每个作品对应一个 node。
         chunks = [items] if as_forward else split_artwork_items(items, MAX_BATCH_MESSAGE_BYTES)
         message_ids: list[str] = []
@@ -170,6 +180,15 @@ class OneBotMessageSender:
             target_key = "group_id" if is_group else "user_id"
             action = "send_group" if is_group else "send_private"
             action += "_forward_msg" if as_forward else "_msg"
+            diagnostics: dict[str, object] = {
+                "send_id": uuid4().hex[:12],
+                "stage": "build_payload",
+                "sdk_class": type(bot).__name__,
+                "target_type": "group" if is_group else "private",
+                "target_suffix": f"***{target_id[-4:]}" if len(target_id) > 4 else "***",
+                "batch": f"{chunk_index}/{len(chunks)}",
+                "image_bytes": ",".join(str(len(item.image.data)) for item in chunk),
+            }
             try:
                 if as_forward:
                     self_id = str(event.get_self_id() or "0")
@@ -180,6 +199,9 @@ class OneBotMessageSender:
                             text = chunk_header + "\n" + text
                         messages.append(self._forward_node(self_id, text, item.image))
                     payload = {target_key: int(target_id), "messages": messages, **routing}
+                    segments = [segment for node in messages for segment in node["data"]["content"]]
+                    diagnostics["node_count"] = len(messages)
+                    diagnostics["node_fields"] = ",".join(messages[0]["data"])
                 else:
                     message = [_text_segment(chunk_header)]
                     for item in chunk:
@@ -190,6 +212,28 @@ class OneBotMessageSender:
                             ],
                         )
                     payload = {target_key: int(target_id), "message": message, **routing}
+                    segments = message
+                    diagnostics["node_count"] = 0
+
+                files = [
+                    segment["data"]["file"] for segment in segments if segment["type"] == "image"
+                ]
+                inline_images = [file for file in files if file.startswith("base64://")]
+                diagnostics.update(
+                    base64_images=len(inline_images),
+                    url_images=len(files) - len(inline_images),
+                    base64_bytes=sum(len(file) - len("base64://") for file in inline_images),
+                    prepare_ms=int((time.monotonic() - started) * 1000),
+                )
+                request_summary = " ".join(
+                    f"{key}={value}" for key, value in diagnostics.items() if key != "stage"
+                )
+                logger.info(
+                    f"[PixivLookup] 调用 OneBot 发送批量图片 stage=call_action "
+                    f"action={action} image_count={len(chunk)} {request_summary}"
+                )
+                diagnostics["stage"] = "call_action"
+                started = time.monotonic()
                 response = await bot.call_action(action, **payload)
             except Exception as exc:
                 raise BatchMessageSendError(
@@ -198,18 +242,33 @@ class OneBotMessageSender:
                     action=action,
                     image_count=len(chunk),
                     duration_ms=int((time.monotonic() - started) * 1000),
+                    diagnostics=diagnostics,
                 ) from exc
 
+            duration_ms = int((time.monotonic() - started) * 1000)
             message_id = extract_message_id(response)
             if message_id is None:
+                diagnostics.update(stage="response", response_type=type(response).__name__)
+                if isinstance(response, dict):
+                    status = response.get("status")
+                    retcode = response.get("retcode")
+                    if status in ("ok", "failed", "async"):
+                        diagnostics["status"] = status
+                    if type(retcode) is int:
+                        diagnostics["retcode"] = retcode
                 raise BatchMessageSendError(
                     "OneBot 未返回 message_id，无法保证撤回",
                     tuple(message_ids),
                     action=action,
                     image_count=len(chunk),
-                    duration_ms=int((time.monotonic() - started) * 1000),
+                    duration_ms=duration_ms,
+                    diagnostics=diagnostics,
                 )
             message_ids.append(message_id)
+            logger.info(
+                f"[PixivLookup] OneBot 已返回消息 ID stage=confirmed "
+                f"send_id={diagnostics['send_id']} action={action} duration_ms={duration_ms}"
+            )
         return tuple(message_ids)
 
     async def recall(self, bot: Any, message_id: str, self_id: str = "") -> None:

@@ -51,6 +51,10 @@ TEMP_ARTWORK_COMMAND = "pixiv_lookup_internal_pi_12"
 TEMP_ARTIST_COMMAND = "pixiv_lookup_internal_pa_12"
 TEMP_TAG_COMMAND = "pixiv_lookup_internal_pt_12"
 COMMAND_PATTERN = re.compile(r"^[^\s/]{1,32}$")
+ONEBOT_REPLY_TIMEOUT = re.compile(
+    r"send reply (-?[0-9]{1,10}) timed out after ([0-9]{1,8}) ms", re.IGNORECASE
+)
+QQ_OIDB_TIMEOUT = re.compile(r"got no reply from QQ within ([0-9]{1,6}) s\b", re.IGNORECASE)
 
 
 def _safe_send_error_text(value: object) -> str:
@@ -63,6 +67,7 @@ def _safe_send_error_text(value: object) -> str:
     text = re.sub(r"(?i)file://[^\s\"'<>]+", "[path]", text)
     text = re.sub(r"(?i)base64://[^\s\"'<>]+", "[image]", text)
     text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\s\"'<>]+", "[path]", text)
+    text = re.sub(r"(?<![\w/])/[^\s\"'<>]+", "[path]", text)
     text = re.sub(
         r"(?i)((?:token|secret|password|authorization|api[_-]?key)[\"']?\s*[=:]\s*)"
         r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)",
@@ -70,7 +75,8 @@ def _safe_send_error_text(value: object) -> str:
         text,
     )
     text = re.sub(r"(?i)bearer\s+[^\s,;]+", "Bearer [redacted]", text)
-    text = re.sub(r"\d{5,}", "[id]", text)
+    if not ONEBOT_REPLY_TIMEOUT.fullmatch(text):
+        text = re.sub(r"\d{5,}", "[id]", text)
     return text[:512]
 
 
@@ -661,24 +667,50 @@ class PixivLookupPlugin(Star):
         confirmed_messages = len(exc.message_ids)
         details = _send_error_details(source_error)
         failure_kind = _send_failure_kind(source_error)
+        stage = exc.diagnostics.get("stage")
+        before_call = stage in ("routing", "build_payload")
         delivery_state = "partial" if confirmed_messages else "unknown"
+        summary = "批量图片发送异常"
+        if before_call:
+            summary = "批量图片请求尚未调用 OneBot 就失败"
+            failure_kind = str(stage)
+            if not confirmed_messages:
+                delivery_state = "not_submitted"
+        elif stage == "response":
+            summary = "OneBot 已回包但缺少可确认的消息 ID"
+            failure_kind = "missing_message_id"
+        elif failure_kind == "timeout":
+            summary = "等待 OneBot 动作结果超时"
+            for reason in (str(details["wording"]), str(details["message"])):
+                reply_timeout = ONEBOT_REPLY_TIMEOUT.fullmatch(reason)
+                if reply_timeout:
+                    details.update(
+                        adapter_reply_id=int(reply_timeout[1]),
+                        reported_timeout_ms=int(reply_timeout[2]),
+                    )
+                    summary = "OneBot 报告等待发送回复超时"
+                    break
+                qq_timeout = QQ_OIDB_TIMEOUT.search(reason)
+                if qq_timeout:
+                    details["reported_timeout_ms"] = int(qq_timeout[1]) * 1000
+                    summary = "OneBot 报告等待 QQ 回包超时"
+                    break
+        details.update(exc.diagnostics)
+        details.update(
+            action=exc.action or None,
+            image_count=exc.image_count,
+            duration_ms=exc.duration_ms,
+        )
+        details = {
+            key: value for key, value in details.items() if value is not None and value != ""
+        }
         detail_text = " ".join(
             f"{key}={json.dumps(value, ensure_ascii=False)}"
+            if key in ("message", "wording") else f"{key}={value}"
             for key, value in details.items()
-            if value is not None and value != ""
         )
-        if exc.action:
-            details.update(
-                action=exc.action,
-                image_count=exc.image_count,
-                duration_ms=exc.duration_ms,
-            )
-            detail_text += (
-                f" action={exc.action} image_count={exc.image_count} "
-                f"duration_ms={exc.duration_ms}"
-            )
         logger.warning(
-            "[PixivLookup] 批量图片发送异常: "
+            f"[PixivLookup] {summary} "
             f"query_type={query_type} content_type={content_type} "
             f"failure_kind={failure_kind} delivery_state={delivery_state} "
             f"confirmed_messages={confirmed_messages} error_type={error_type} "
