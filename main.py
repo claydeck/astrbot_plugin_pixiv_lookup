@@ -23,9 +23,9 @@ from .exceptions import (
     BatchMessageSendError,
     ConfigurationError,
     ImageDownloadError,
+    ImageLinkError,
     MessageSendError,
     MetadataError,
-    OriginalProxyError,
     ProviderError,
 )
 from .formatting import format_artwork_info
@@ -41,7 +41,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.4.1"
+PLUGIN_VERSION = "v1.4.2"
 DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
@@ -406,9 +406,7 @@ class PixivLookupPlugin(Star):
         link_only = self._cfg_bool("sensitive_thumbnail_proxy_enabled", False) and (
             artwork.rating in {Rating.R18, Rating.R18G}
         )
-        info_text = format_artwork_info(
-            artwork, actual_search, page_index, require_original_url=link_only
-        )
+        info_text = format_artwork_info(artwork, actual_search, page_index, link_only=link_only)
         image = None
         if not link_only:
             image = await self.image_proxy.fetch(artwork.pages[page_index - 1], preferred_quality)
@@ -939,7 +937,7 @@ class PixivLookupPlugin(Star):
         sensitive_count = 0
         blocked = 0
         download_failed = 0
-        original_url_failed = 0
+        image_link_failed = 0
         metadata_failed = 0
         for artwork in candidates:
             if artwork.artwork_type.casefold() == "manga":
@@ -951,8 +949,8 @@ class PixivLookupPlugin(Star):
                 item = await self._prepare_artwork_item(
                     artwork, "随机推荐", 1, self._cfg_str("image_size", "large")
                 )
-            except OriginalProxyError:
-                original_url_failed += 1
+            except ImageLinkError:
+                image_link_failed += 1
                 continue
             except (ImageDownloadError, MetadataError):
                 download_failed += 1
@@ -1026,8 +1024,8 @@ class PixivLookupPlugin(Star):
             skipped.append(f"分级或屏蔽词规则跳过 {blocked} 张")
         if download_failed:
             skipped.append(f"图片下载失败 {download_failed} 张")
-        if original_url_failed:
-            skipped.append(f"敏感作品原图反代地址缺失或无效，已停止发送 {original_url_failed} 张")
+        if image_link_failed:
+            skipped.append(f"敏感作品反代链接缺失或无效，已停止发送 {image_link_failed} 张")
         if len(all_items) < count and not skipped:
             metadata_failed = max(0, count - len(all_items))
             if metadata_failed:
@@ -1115,8 +1113,8 @@ class PixivLookupPlugin(Star):
             )
         except ArtworkNotFoundError:
             yield event.plain_result("未找到该作品：作品可能不存在、已删除或当前账号不可见。")
-        except OriginalProxyError:
-            yield event.plain_result("敏感作品原图反代地址缺失或无效，已停止发送。")
+        except ImageLinkError as exc:
+            yield event.plain_result(f"{exc}，已停止发送。")
         except MetadataError:
             yield event.plain_result("作品元数据不完整，无法安全确认分级或图片地址，已停止发送。")
         except ProviderError as exc:
@@ -1256,7 +1254,7 @@ class PixivLookupPlugin(Star):
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
-            original_url_failed: list[str] = []
+            image_link_failed: list[str] = []
             preferred_quality = self._cfg_str("image_size", "large")
 
             for entry in selected:
@@ -1280,8 +1278,8 @@ class PixivLookupPlugin(Star):
                     item = await self._prepare_artwork_item(
                         artwork, f"画师 ID {artist_id}", 1, preferred_quality
                     )
-                except OriginalProxyError:
-                    original_url_failed.append(str(artwork.illust_id))
+                except ImageLinkError:
+                    image_link_failed.append(str(artwork.illust_id))
                     continue
                 except (ImageDownloadError, MetadataError) as exc:
                     download_failed.append(str(artwork.illust_id))
@@ -1304,9 +1302,9 @@ class PixivLookupPlugin(Star):
                 problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
-            if original_url_failed:
+            if image_link_failed:
                 problems.append(
-                    "敏感作品原图反代地址缺失或无效，已停止发送：" + "、".join(original_url_failed)
+                    "敏感作品反代链接缺失或无效，已停止发送：" + "、".join(image_link_failed)
                 )
 
             message_ids: tuple[str, ...] = ()
@@ -1554,7 +1552,7 @@ class PixivLookupPlugin(Star):
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
-            original_url_failed: list[str] = []
+            image_link_failed: list[str] = []
             preferred_quality = self._cfg_str("image_size", "large")
             session_policy = self._session_policy(event)
             eligible = []
@@ -1585,8 +1583,8 @@ class PixivLookupPlugin(Star):
                     item = await self._prepare_artwork_item(
                         artwork, used_word, 1, preferred_quality
                     )
-                except OriginalProxyError:
-                    original_url_failed.append(str(artwork.illust_id))
+                except ImageLinkError:
+                    image_link_failed.append(str(artwork.illust_id))
                     continue
                 except (ImageDownloadError, MetadataError):
                     download_failed.append(str(artwork.illust_id))
@@ -1603,9 +1601,9 @@ class PixivLookupPlugin(Star):
                     problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
-            if original_url_failed:
+            if image_link_failed:
                 problems.append(
-                    "敏感作品原图反代地址缺失或无效，已停止发送：" + "、".join(original_url_failed)
+                    "敏感作品反代链接缺失或无效，已停止发送：" + "、".join(image_link_failed)
                 )
 
             message_ids: tuple[str, ...] = ()

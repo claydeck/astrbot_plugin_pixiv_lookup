@@ -616,11 +616,11 @@ class RecordingOneBotEvent(FakeEvent):
         return {"message_id": 88}
 
 
-def sensitive_link_artwork(rating=Rating.R18, original_url="https://i.pximg.net/img-original/1_p0.jpg"):
+def sensitive_link_artwork(rating=Rating.R18):
     return replace(
         make_artwork(rating),
         pages=(ArtworkPage(1, {
-            "original": original_url,
+            "original": "https://i.pximg.net/img-original/1_p0.jpg",
             "large": "https://i.pximg.net/img-master/1_p0_master1200.jpg",
             "square_medium": "https://i.pximg.net/c/360x360/1_p0_square1200.jpg",
         }),),
@@ -656,24 +656,34 @@ async def test_pi_only_sends_text_for_sensitive_link_mode(rating, as_forward):
     assert [segment["type"] for segment in segments] == ["text"]
     text = segments[0]["data"]["text"]
     assert "作品 ID：123" in text
-    assert text.count("https://i.pixiv.re/img-original/1_p0.jpg") == 1
-    assert "square1200" not in text and "master1200" not in text
+    assert text.splitlines()[-2:] == [
+        "缩略图地址：https://i.pixiv.re/c/360x360/1_p0_square1200.jpg",
+        "原图地址：https://i.pixiv.re/img-original/1_p0.jpg",
+    ]
+    assert "master1200" not in text
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("original_url", ["", "https://example.com/1.jpg", "https://i.pximg.net/"])
-async def test_pi_rejects_invalid_original_link_without_download_or_send(original_url):
+@pytest.mark.parametrize(("url_key", "label"), [("original", "原图"), ("square_medium", "缩略图")])
+@pytest.mark.parametrize("invalid_url", [None, "https://example.com/1.jpg", "https://i.pximg.net/"])
+async def test_pi_rejects_invalid_image_link_without_download_or_send(url_key, label, invalid_url):
     event = RecordingOneBotEvent()
     plugin = PixivLookupPlugin(object(), {
         "sensitive_thumbnail_proxy_enabled": True,
         "r18_enabled": True,
     })
-    plugin.provider = FakeProvider(sensitive_link_artwork(original_url=original_url))
+    artwork = sensitive_link_artwork()
+    urls = dict(artwork.pages[0].urls)
+    if invalid_url is None:
+        del urls[url_key]
+    else:
+        urls[url_key] = invalid_url
+    plugin.provider = FakeProvider(replace(artwork, pages=(ArtworkPage(1, urls),)))
     plugin.image_proxy = FakeProxy()
 
     results = [result async for result in plugin.pixiv_lookup(event, "123")]
 
-    assert results == ["敏感作品原图反代地址缺失或无效，已停止发送。"]
+    assert results == [f"敏感作品{label}反代地址缺失或无效，已停止发送。"]
     assert plugin.image_proxy.calls == []
     assert event.calls == []
 
@@ -682,7 +692,7 @@ async def test_pi_rejects_invalid_original_link_without_download_or_send(origina
 @pytest.mark.parametrize("query", ["2", "白丝 2"])
 async def test_p_sends_mixed_link_and_image_in_one_recalled_card(monkeypatch, query):
     monkeypatch.setattr(random, "shuffle", lambda _: None)
-    safe = replace(make_artwork(), illust_id=301)
+    safe = replace(sensitive_link_artwork(Rating.SAFE), illust_id=301)
     sensitive = replace(sensitive_link_artwork(), illust_id=302)
     page = TagSearchPage(
         (TagSearchEntry(1, 301, safe), TagSearchEntry(2, 302, sensitive)), 1, True, "白丝"
@@ -710,10 +720,17 @@ async def test_p_sends_mixed_link_and_image_in_one_recalled_card(monkeypatch, qu
     assert action == "send_group_forward_msg"
     segments = [segment for node in payload["messages"] for segment in node["data"]["content"]]
     assert sum(segment["type"] == "image" for segment in segments) == 1
-    assert "作品 ID：301" in segments[-2]["data"]["text"]
+    safe_detail = segments[-2]["data"]["text"]
+    assert "作品 ID：301" in safe_detail
+    assert "图片地址：https://i.pixiv.re/img-original/1_p0.jpg" in safe_detail
+    assert "缩略图地址" not in safe_detail
     assert segments[-1]["type"] == "text"
-    assert "作品 ID：302" in segments[-1]["data"]["text"]
-    assert "图片地址：https://i.pixiv.re/img-original/1_p0.jpg" in segments[-1]["data"]["text"]
+    sensitive_detail = segments[-1]["data"]["text"]
+    assert "作品 ID：302" in sensitive_detail
+    assert sensitive_detail.splitlines()[-2:] == [
+        "缩略图地址：https://i.pixiv.re/c/360x360/1_p0_square1200.jpg",
+        "原图地址：https://i.pixiv.re/img-original/1_p0.jpg",
+    ]
     if query == "2":
         assert len(payload["messages"]) == 2
         assert [segment["type"] for segment in payload["messages"][1]["data"]["content"]] == [
