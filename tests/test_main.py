@@ -687,6 +687,43 @@ async def test_random_recallable_artworks_are_sent_in_one_forward_card(monkeypat
 
 
 @pytest.mark.anyio
+async def test_random_mixed_ratings_send_once_and_recall_the_whole_card(monkeypatch):
+    monkeypatch.setattr(random, "shuffle", lambda _: None)
+
+    class MixedProvider:
+        async def get_recommended_artworks(self, *, limit):
+            return [
+                replace(make_artwork(), illust_id=301),
+                replace(make_artwork(Rating.R18), illust_id=302),
+            ]
+
+    class Event(FakeEvent):
+        def get_platform_name(self):
+            return "test"
+
+    plugin = PixivLookupPlugin(
+        object(),
+        {"pixiv_refresh_token": "test-token", "r18_enabled": True},
+    )
+    plugin.provider = MixedProvider()
+    plugin.image_proxy = FakeProxy()
+    plugin.sender = FakeSender()
+    plugin.recall_manager = FakeRecall()
+
+    results = [item async for item in plugin.pixiv_random(Event(), "2")]
+
+    assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
+    assert len(plugin.sender.batch_calls) == 1
+    header, items, as_forward = plugin.sender.batch_calls[0]
+    assert "敏感随机作品" in header
+    assert ["作品 ID：301" in item.info_text for item in items] == [True, False]
+    assert "作品 ID：302" in items[1].info_text
+    assert as_forward is True
+    assert len(plugin.recall_manager.calls) == 1
+    assert plugin.recall_manager.calls[0][1:] == ("91", "42", 120)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("rating", "r18_enabled", "r18g_enabled", "label"),
     [
@@ -941,7 +978,7 @@ async def test_artist_pick_r18g_uses_independent_switch_and_recalls_batch():
 
 
 @pytest.mark.anyio
-async def test_artist_allowed_safe_and_sensitive_items_use_separate_messages():
+async def test_artist_allowed_safe_and_sensitive_items_share_one_recalled_message():
     safe = replace(make_artwork(), illust_id=210)
     r18 = replace(make_artwork(Rating.R18), illust_id=211)
     plugin = PixivLookupPlugin(object(), {"r18_enabled": True})
@@ -953,10 +990,13 @@ async def test_artist_allowed_safe_and_sensitive_items_use_separate_messages():
     results = [item async for item in plugin.artist_lookup(FakeEvent(), "42 2")]
 
     assert results == []
-    assert len(plugin.sender.batch_calls) == 2
-    assert "全年龄作品" in plugin.sender.batch_calls[0][0]
-    assert "敏感作品" in plugin.sender.batch_calls[1][0]
-    assert plugin.recall_manager.calls[0][1:] == ("92", "42", 120)
+    assert len(plugin.sender.batch_calls) == 1
+    header, items, as_forward = plugin.sender.batch_calls[0]
+    assert "敏感作品" in header
+    assert ["作品 ID：210" in item.info_text for item in items] == [True, False]
+    assert "作品 ID：211" in items[1].info_text
+    assert as_forward is True
+    assert plugin.recall_manager.calls[0][1:] == ("91", "42", 120)
 
 
 @pytest.mark.anyio
@@ -1119,7 +1159,7 @@ async def test_tag_sensitive_batch_failure_without_message_id_reports_unknown_st
     results = [item async for item in plugin.tag_lookup(FakeEvent(), "兔耳")]
 
     assert len(results) == 1
-    assert "敏感作品发送失败或状态未知" in results[0]
+    assert "敏感作品发送超时，送达状态未知" in results[0]
     assert "未取得消息 ID，无法安排自动撤回" in results[0]
     assert "仅部分发送成功" not in results[0]
     assert plugin.recall_manager.calls == []

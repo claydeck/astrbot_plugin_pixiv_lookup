@@ -913,8 +913,8 @@ class PixivLookupPlugin(Star):
 
         random.shuffle(candidates)
         session_policy = self._session_policy(event)
-        safe_items: list[ArtworkMessageItem] = []
-        sensitive_items: list[ArtworkMessageItem] = []
+        all_items: list[ArtworkMessageItem] = []
+        sensitive_count = 0
         blocked = 0
         download_failed = 0
         metadata_failed = 0
@@ -945,63 +945,59 @@ class PixivLookupPlugin(Star):
                 page_text="",
                 image=image,
             )
+            all_items.append(item)
             if artwork.rating in {Rating.R18, Rating.R18G}:
-                sensitive_items.append(item)
-            else:
-                safe_items.append(item)
-            if len(safe_items) + len(sensitive_items) >= count:
+                sensitive_count += 1
+            if len(all_items) >= count:
                 break
 
         sent = 0
         framework_items = 0
         problems: list[str] = []
         as_forward = self._cfg_bool("send_as_forward", True)
-        safe_label = (
-            "随机作品"
-            if session_policy.r18_enabled or session_policy.r18g_enabled
-            else "全年龄随机作品"
+        has_sensitive = sensitive_count > 0
+        label = (
+            "敏感随机作品"
+            if has_sensitive
+            else (
+                "随机作品"
+                if session_policy.r18_enabled or session_policy.r18g_enabled
+                else "全年龄随机作品"
+            )
         )
-        for label, items, sensitive in (
-            (safe_label, safe_items, False),
-            ("敏感随机作品", sensitive_items, True),
+        header = f"Pixiv 随机推荐 · {label}"
+        if all_items and (
+            as_forward and count > 1 and event.get_platform_name() == "aiocqhttp"
+            and not (has_sensitive and session_policy.recall_enabled)
         ):
-            if not items:
-                continue
-            header = f"Pixiv 随机推荐 · {label}"
-            if (
-                as_forward and count > 1 and event.get_platform_name() == "aiocqhttp"
-                and not (sensitive and session_policy.recall_enabled)
-            ):
-                yield self._native_forward_result(event, header, items)
-                framework_items += len(items)
-                continue
+            yield self._native_forward_result(event, header, all_items)
+            framework_items = len(all_items)
+        elif all_items:
             try:
                 message_ids = await self.sender.send_artworks(
                     event,
                     header,
-                    items,
+                    all_items,
                     as_forward=as_forward,
                     pack_forward_images=count > 1,
                 )
-                sent += len(items)
+                sent += len(all_items)
             except BatchMessageSendError as exc:
                 sent += len(exc.message_ids)
-                if sensitive and exc.message_ids:
-                    await self._schedule_recalls(event, exc.message_ids)
                 self._log_batch_send_failure("random", label, exc)
                 problems.append(
                     self._batch_send_failure_text(
                         label,
                         exc.message_ids,
-                        sensitive=sensitive,
+                        sensitive=has_sensitive,
                         error=exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc,
                     )
                 )
                 message_ids = exc.message_ids
             except MessageSendError:
                 problems.append(f"{label}发送失败或状态未知")
-                continue
-            if sensitive and message_ids:
+                message_ids = ()
+            if has_sensitive and message_ids:
                 await self._schedule_recalls(event, message_ids)
 
         skipped = []
@@ -1009,8 +1005,8 @@ class PixivLookupPlugin(Star):
             skipped.append(f"分级或屏蔽词规则跳过 {blocked} 张")
         if download_failed:
             skipped.append(f"图片下载失败 {download_failed} 张")
-        if len(safe_items) + len(sensitive_items) < count and not skipped:
-            metadata_failed = max(0, count - len(safe_items) - len(sensitive_items))
+        if len(all_items) < count and not skipped:
+            metadata_failed = max(0, count - len(all_items))
             if metadata_failed:
                 skipped.append("推荐列表中可发送作品不足")
         if framework_items == count and not skipped and not problems:
@@ -1232,8 +1228,8 @@ class PixivLookupPlugin(Star):
                     f"请求 {artist_query.number} 个作品，当前只有 {len(result.entries)} 个可见作品"
                 )
 
-            safe_items: list[ArtworkMessageItem] = []
-            sensitive_items: list[ArtworkMessageItem] = []
+            all_items: list[ArtworkMessageItem] = []
+            sensitive_count = 0
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
@@ -1278,10 +1274,9 @@ class PixivLookupPlugin(Star):
                     page_text=page_text,
                     image=image,
                 )
+                all_items.append(item)
                 if artwork.rating in {Rating.R18, Rating.R18G}:
-                    sensitive_items.append(item)
-                else:
-                    safe_items.append(item)
+                    sensitive_count += 1
 
             if blocked:
                 problems.append("因分级或屏蔽词设置跳过：" + "、".join(blocked))
@@ -1290,60 +1285,43 @@ class PixivLookupPlugin(Star):
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
 
-            safe_message_ids: tuple[str, ...] = ()
-            sensitive_message_ids: tuple[str, ...] = ()
-            if safe_items:
+            message_ids: tuple[str, ...] = ()
+            has_sensitive = sensitive_count > 0
+            if all_items:
+                content_label = "敏感作品" if has_sensitive else "全年龄作品"
                 try:
-                    safe_message_ids = await self.sender.send_artworks(
-                        event,
-                        self._artist_header(result.profile, artist_query, "全年龄作品"),
-                        safe_items,
-                        as_forward=self._cfg_bool("send_as_forward", True),
-                    )
-                except BatchMessageSendError as exc:
-                    safe_message_ids = exc.message_ids
-                    self._log_batch_send_failure("artist", "safe", exc)
-                    problems.append(
-                        self._batch_send_failure_text(
-                            "全年龄作品",
-                            safe_message_ids,
-                            sensitive=False,
-                        ),
-                    )
-                except MessageSendError:
-                    problems.append("全年龄作品发送失败")
-
-            if sensitive_items:
-                try:
-                    sensitive_message_ids = await self.sender.send_artworks(
+                    message_ids = await self.sender.send_artworks(
                         event,
                         self._artist_header(
                             result.profile,
                             artist_query,
-                            self._sensitive_group_label(event),
+                            self._sensitive_group_label(event) if has_sensitive else "全年龄作品",
                         ),
-                        sensitive_items,
+                        all_items,
                         as_forward=self._cfg_bool("send_as_forward", True),
                     )
                 except BatchMessageSendError as exc:
-                    sensitive_message_ids = exc.message_ids
-                    await self._schedule_recalls(event, sensitive_message_ids)
-                    self._log_batch_send_failure("artist", "sensitive", exc)
+                    message_ids = exc.message_ids
+                    if has_sensitive and message_ids:
+                        await self._schedule_recalls(event, message_ids)
+                    self._log_batch_send_failure("artist", content_label, exc)
                     problems.append(
                         self._batch_send_failure_text(
-                            "敏感作品",
-                            sensitive_message_ids,
-                            sensitive=True,
+                            content_label,
+                            message_ids,
+                            sensitive=has_sensitive,
+                            error=exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc,
                         ),
                     )
                 except MessageSendError:
-                    problems.append("敏感作品发送失败")
+                    problems.append(f"{content_label}发送失败")
                 else:
-                    await self._schedule_recalls(event, sensitive_message_ids)
+                    if has_sensitive and message_ids:
+                        await self._schedule_recalls(event, message_ids)
 
             if problems:
                 prefix = ""
-                if blocked and not (safe_items or sensitive_items):
+                if blocked and not all_items:
                     # 所有可处理作品都被分级开关拦截时，画师资料仍可安全返回。
                     prefix = self._artist_summary(result.profile, artist_query) + "\n"
                 yield event.plain_result(
@@ -1359,13 +1337,14 @@ class PixivLookupPlugin(Star):
                     mode=artist_query.mode,
                     requested=artist_query.number,
                     candidates=len(selected),
-                    safe_items=len(safe_items),
-                    sensitive_items=len(sensitive_items),
+                    safe_items=len(all_items) - sensitive_count,
+                    sensitive_items=sensitive_count,
                     blocked=len(blocked),
                     metadata_failed=len(metadata_failed),
                     download_failed=len(download_failed),
-                    safe_messages=len(safe_message_ids),
-                    sensitive_messages=len(sensitive_message_ids),
+                    confirmed_messages=len(message_ids),
+                    sensitive_card=has_sensitive,
+                    recall_enabled=self._session_policy(event).recall_enabled,
                 )
         except ConfigurationError:
             yield event.plain_result(
@@ -1542,8 +1521,8 @@ class PixivLookupPlugin(Star):
             if fallback_notice:
                 problems.append(fallback_notice)
 
-            safe_items: list[ArtworkMessageItem] = []
-            sensitive_items: list[ArtworkMessageItem] = []
+            all_items: list[ArtworkMessageItem] = []
+            sensitive_count = 0
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
@@ -1585,10 +1564,9 @@ class PixivLookupPlugin(Star):
                     page_text=page_text,
                     image=image,
                 )
+                all_items.append(item)
                 if artwork.rating in {Rating.R18, Rating.R18G}:
-                    sensitive_items.append(item)
-                else:
-                    safe_items.append(item)
+                    sensitive_count += 1
 
             if tag_query.mode != "random" or not eligible:
                 if blocked:
@@ -1598,56 +1576,43 @@ class PixivLookupPlugin(Star):
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
 
-            safe_message_ids: tuple[str, ...] = ()
-            sensitive_message_ids: tuple[str, ...] = ()
-            if safe_items:
+            message_ids: tuple[str, ...] = ()
+            has_sensitive = sensitive_count > 0
+            if all_items:
+                content_label = "敏感作品" if has_sensitive else "全年龄作品"
                 try:
-                    safe_message_ids = await self.sender.send_artworks(
+                    message_ids = await self.sender.send_artworks(
                         event,
-                        self._tag_header(tag_query, used_word, "全年龄作品"),
-                        safe_items,
+                        self._tag_header(
+                            tag_query,
+                            used_word,
+                            self._sensitive_group_label(event) if has_sensitive else "全年龄作品",
+                        ),
+                        all_items,
                         as_forward=self._cfg_bool("send_as_forward", True),
                     )
                 except BatchMessageSendError as exc:
-                    safe_message_ids = exc.message_ids
-                    self._log_batch_send_failure("tag", "safe", exc)
+                    message_ids = exc.message_ids
+                    if has_sensitive and message_ids:
+                        await self._schedule_recalls(event, message_ids)
+                    self._log_batch_send_failure("tag", content_label, exc)
                     problems.append(
                         self._batch_send_failure_text(
-                            "全年龄作品",
-                            safe_message_ids,
-                            sensitive=False,
+                            content_label,
+                            message_ids,
+                            sensitive=has_sensitive,
+                            error=exc.__cause__ if isinstance(exc.__cause__, BaseException) else exc,
                         ),
                     )
                 except MessageSendError:
-                    problems.append("全年龄作品发送失败")
-
-            if sensitive_items:
-                try:
-                    sensitive_message_ids = await self.sender.send_artworks(
-                        event,
-                        self._tag_header(tag_query, used_word, self._sensitive_group_label(event)),
-                        sensitive_items,
-                        as_forward=self._cfg_bool("send_as_forward", True),
-                    )
-                except BatchMessageSendError as exc:
-                    sensitive_message_ids = exc.message_ids
-                    await self._schedule_recalls(event, sensitive_message_ids)
-                    self._log_batch_send_failure("tag", "sensitive", exc)
-                    problems.append(
-                        self._batch_send_failure_text(
-                            "敏感作品",
-                            sensitive_message_ids,
-                            sensitive=True,
-                        ),
-                    )
-                except MessageSendError:
-                    problems.append("敏感作品发送失败")
+                    problems.append(f"{content_label}发送失败")
                 else:
-                    await self._schedule_recalls(event, sensitive_message_ids)
+                    if has_sensitive and message_ids:
+                        await self._schedule_recalls(event, message_ids)
 
             if problems:
                 prefix = ""
-                if (blocked and not (safe_items or sensitive_items)) or (
+                if (blocked and not all_items) or (
                     tag_query.mode == "random" and not eligible
                 ):
                     prefix = self._tag_header(
@@ -1667,13 +1632,14 @@ class PixivLookupPlugin(Star):
                     page=tag_query.page,
                     requested=tag_query.number,
                     candidates=len(selected),
-                    safe_items=len(safe_items),
-                    sensitive_items=len(sensitive_items),
+                    safe_items=len(all_items) - sensitive_count,
+                    sensitive_items=sensitive_count,
                     blocked=len(blocked),
                     metadata_failed=len(metadata_failed),
                     download_failed=len(download_failed),
-                    safe_messages=len(safe_message_ids),
-                    sensitive_messages=len(sensitive_message_ids),
+                    confirmed_messages=len(message_ids),
+                    sensitive_card=has_sensitive,
+                    recall_enabled=self._session_policy(event).recall_enabled,
                 )
         except ConfigurationError:
             yield event.plain_result(
