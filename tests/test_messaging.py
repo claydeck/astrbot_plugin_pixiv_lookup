@@ -6,6 +6,7 @@ import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     MessageSendError,
+    MetadataError,
 )
 from astrbot_plugin_pixiv_lookup_claydeck.messaging import (
     OneBotMessageSender,
@@ -312,6 +313,38 @@ async def test_batch_normal_rejects_untrusted_image_url():
 
     image_file = event.bot.calls[0][1]["message"][1]["data"]["file"]
     assert image_file.startswith("base64://")
+
+
+@pytest.mark.anyio
+async def test_batch_sends_validated_thumbnail_url_without_base64_download():
+    item = batch_item()
+    event = FakeEvent()
+    await OneBotMessageSender().send_artworks(
+        event,
+        "敏感作品",
+        [ArtworkMessageItem(item.info_text, item.page_text, "https://i.pximg.net/img/1_square.jpg")],
+        as_forward=True,
+    )
+
+    action, payload = event.bot.calls[0]
+    assert action == "send_group_forward_msg"
+    image_file = payload["messages"][0]["data"]["content"][0]["data"]["file"]
+    assert image_file == "https://i.pixiv.re/img/1_square.jpg"
+
+
+@pytest.mark.anyio
+async def test_batch_rejects_invalid_thumbnail_url_before_sending():
+    event = FakeEvent()
+    with pytest.raises(BatchMessageSendError) as error:
+        await OneBotMessageSender().send_artworks(
+            event,
+            "敏感作品",
+            [ArtworkMessageItem("作品", "", "https://example.com/image.jpg")],
+            as_forward=True,
+        )
+
+    assert isinstance(error.value.__cause__, MetadataError)
+    assert event.bot.calls == []
 
 
 @pytest.mark.anyio

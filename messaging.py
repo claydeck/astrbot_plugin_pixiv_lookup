@@ -17,8 +17,16 @@ from .models import ArtworkMessageItem, DownloadedImage
 MAX_BATCH_MESSAGE_BYTES = 50 * 1024 * 1024
 
 
-def _image_segment(image: DownloadedImage, *, inline: bool = False) -> dict[str, Any]:
-    """合并转发使用已下载的图片字节，普通消息可引用已校验的 URL。"""
+def _image_segment(
+    image: DownloadedImage | str,
+    *,
+    inline: bool = False,
+) -> dict[str, Any]:
+    """发送图片字节或经过白名单校验的图片 URL。"""
+
+    if isinstance(image, str):
+        file = rewrite_image_url(image, "i.pixiv.re")
+        return {"type": "image", "data": {"file": file}}
 
     file = ""
     if not inline and image.source_url:
@@ -85,7 +93,7 @@ def split_artwork_items(
     current: list[ArtworkMessageItem] = []
     current_size = 0
     for item in items:
-        item_size = len(item.image.data)
+        item_size = len(item.image.data) if isinstance(item.image, DownloadedImage) else 0
         if current and current_size + item_size > max_bytes:
             chunks.append(current)
             current = []
@@ -133,7 +141,7 @@ class OneBotMessageSender:
         event: Any,
         info_text: str,
         page_text: str,
-        image: DownloadedImage,
+        image: DownloadedImage | str,
         *,
         as_forward: bool,
     ) -> str:
@@ -214,7 +222,10 @@ class OneBotMessageSender:
                 "target_type": "group" if is_group else "private",
                 "target_suffix": f"***{target_id[-4:]}" if len(target_id) > 4 else "***",
                 "batch": f"{chunk_index}/{len(chunks)}",
-                "image_bytes": ",".join(str(len(item.image.data)) for item in chunk),
+                "image_bytes": ",".join(
+                    str(len(item.image.data)) if isinstance(item.image, DownloadedImage) else "url"
+                    for item in chunk
+                ),
             }
             try:
                 if as_forward:

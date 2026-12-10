@@ -2,7 +2,7 @@
 
 此版本使用独立的 AstrBot 插件标识，可与原版 Pixiv 查询插件同时安装。
 
-## v1.3.0 更新内容（2026-12-10）
+## v1.4.0 更新内容（2026-12-10）
 
 - `/p <关键词> [数量]` 支持按标签查询作品，语法与 GetPx 的 `/p` 一致；随机推荐与关键词查询共用命令和数量上限配置。
 - 回复作品时先显示图片，再显示实际搜索词、作品名、作品 ID、作者名、标签和当前页面的 `i.pixiv.re` 原图地址。
@@ -218,6 +218,7 @@ AstrBot 配置页按用途分组。通常先完成“全局内容与发送设置
 | `global_safety_terms` | `[]` | 全局屏蔽词，与分组附加屏蔽词叠加 |
 | `keyword_match_mode` | `宽松` | 宽松匹配标签；严格模式也检查标题和简介 |
 | `image_size` | `large` | 四档图片尺寸之一 |
+| `sensitive_thumbnail_proxy_enabled` | `false` | 仅对策略允许的 R18/R18G 发送 `square_medium` 的 `i.pixiv.re` URL；地址错误时停止发送该作品，全年龄作品不变 |
 | `send_as_forward` | `true` | 开启后同批作品合成一张卡片，`/p` 多图共用一个作品节点；关闭后使用普通消息 |
 | `image_proxy_enabled` | `true` | 启用图片反代。关闭后直连 `i.pximg.net`，重载插件后生效 |
 | `primary_image_proxy` | `i.pixiv.re` | 启用反代时的首选域名，另一域名自动作为备选 |

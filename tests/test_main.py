@@ -11,6 +11,7 @@ import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     ImageDownloadError,
+    MetadataError,
     ProviderError,
 )
 from astrbot_plugin_pixiv_lookup_claydeck.main import (
@@ -126,6 +127,7 @@ def test_config_schema_has_required_defaults_and_ranges():
         "r18g_enabled",
         "r18_recall_seconds",
         "image_size",
+        "sensitive_thumbnail_proxy_enabled",
         "send_as_forward",
         "image_proxy_enabled",
         "primary_image_proxy",
@@ -181,6 +183,7 @@ def test_config_schema_has_required_defaults_and_ranges():
     ]
     assert global_items["image_proxy_enabled"]["type"] == "bool"
     assert global_items["image_proxy_enabled"]["default"] is True
+    assert global_items["sensitive_thumbnail_proxy_enabled"]["default"] is False
     assert global_items["primary_image_proxy"]["options"] == [
         "i.pixiv.re",
         "i.pixiv.nl",
@@ -495,6 +498,44 @@ def make_artwork(rating=Rating.SAFE):
             ArtworkPage(2, {"large": "https://i.pximg.net/2.jpg"}),
         ),
     )
+
+
+@pytest.mark.anyio
+async def test_sensitive_thumbnail_url_skips_download_and_invalid_url_fails_closed():
+    r18 = replace(
+        make_artwork(Rating.R18),
+        pages=(
+            ArtworkPage(
+                1,
+                {
+                    "large": "https://i.pximg.net/1.jpg",
+                    "square_medium": "https://i.pximg.net/1_square.jpg",
+                },
+            ),
+        ),
+    )
+    plugin = PixivLookupPlugin(
+        object(),
+        {
+            "sensitive_thumbnail_proxy_enabled": True,
+            "r18_enabled": True,
+        },
+    )
+    proxy = FakeProxy()
+    plugin.image_proxy = proxy
+
+    image_payload = await plugin._prepare_artwork_image(r18, FakeEvent(), 1, "large")
+
+    assert image_payload == "https://i.pixiv.re/1_square.jpg"
+    assert proxy.calls == []
+
+    invalid = replace(
+        r18,
+        pages=(ArtworkPage(1, {"square_medium": "https://example.com/1.jpg"}),),
+    )
+    with pytest.raises(MetadataError, match="缩略图地址校验失败"):
+        await plugin._prepare_artwork_image(invalid, FakeEvent(), 1, "large")
+    assert proxy.calls == []
 
 
 def make_artist_works(*artworks, exhausted=True):

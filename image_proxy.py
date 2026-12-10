@@ -35,8 +35,11 @@ def proxy_order(primary: str) -> tuple[str, str]:
 def rewrite_image_url(source_url: str, proxy_host: str) -> str:
     """只替换已知 Pixiv 图片主机，避免配置或 API 数据形成 SSRF。"""
 
-    parsed = urlsplit(source_url)
-    source_host = (parsed.hostname or "").casefold()
+    try:
+        parsed = urlsplit(source_url)
+        source_host = (parsed.hostname or "").casefold()
+    except ValueError as exc:
+        raise MetadataError("图片地址格式无效") from exc
     if parsed.scheme != "https" or source_host not in ALLOWED_SOURCE_HOSTS:
         raise MetadataError("图片地址不是允许的 Pixiv 图片主机")
     if proxy_host not in ALLOWED_SOURCE_HOSTS:

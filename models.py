@@ -105,4 +105,4 @@ class ArtworkMessageItem:
 
     info_text: str
     page_text: str
-    image: DownloadedImage
+    image: DownloadedImage | str

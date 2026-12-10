@@ -25,6 +25,10 @@ class MetadataError(PixivLookupError):
     """作品元数据不完整，无法安全发送。"""
 
 
+class ThumbnailProxyError(MetadataError):
+    """敏感作品缺少经过校验的缩略图反代地址。"""
+
+
 class ProviderError(PixivLookupError):
     """Pixiv API 请求失败。"""
 
