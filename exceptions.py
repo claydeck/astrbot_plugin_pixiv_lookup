@@ -25,8 +25,8 @@ class MetadataError(PixivLookupError):
     """作品元数据不完整，无法安全发送。"""
 
 
-class ThumbnailProxyError(MetadataError):
-    """敏感作品缺少经过校验的缩略图反代地址。"""
+class OriginalProxyError(MetadataError):
+    """敏感作品缺少可用的原图反代地址。"""
 
 
 class ProviderError(PixivLookupError):

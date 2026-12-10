@@ -25,13 +25,13 @@ from .exceptions import (
     ImageDownloadError,
     MessageSendError,
     MetadataError,
+    OriginalProxyError,
     ProviderError,
-    ThumbnailProxyError,
 )
 from .formatting import format_artwork_info
-from .image_proxy import PixivImageProxy, rewrite_image_url
+from .image_proxy import PixivImageProxy
 from .messaging import OneBotMessageSender, random_forward_card
-from .models import ArtistProfile, ArtworkMessageItem, DownloadedImage, Rating
+from .models import ArtistProfile, Artwork, ArtworkMessageItem, Rating
 from .online_tag_aliases import UPDATE_INTERVAL_SECONDS, OnlineTagAliasProvider
 from .policy import R18ContentPolicy
 from .provider import PixivProvider
@@ -41,7 +41,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.4.0"
+PLUGIN_VERSION = "v1.4.1"
 DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
@@ -394,49 +394,25 @@ class PixivLookupPlugin(Star):
             return value.casefold() in {"1", "true", "yes", "on"}
         return bool(value)
 
-    def _sensitive_thumbnail_url(
-        self, artwork, event: AstrMessageEvent, page_index: int = 1
-    ) -> str:
-        """按当前 UMO 策略为获准的敏感作品生成严格校验的缩略图反代 URL。"""
-
-        if not self._cfg_bool("sensitive_thumbnail_proxy_enabled", False):
-            return ""
-        if artwork.rating not in {Rating.R18, Rating.R18G}:
-            return ""
-        session_policy = self._session_policy(event)
-        allowed = (
-            session_policy.r18_enabled
-            if artwork.rating is Rating.R18
-            else session_policy.r18g_enabled
-        )
-        if not allowed:
-            return ""
-        if not 1 <= page_index <= len(artwork.pages):
-            raise ThumbnailProxyError("敏感作品没有可用的缩略图页面")
-        source_url = artwork.pages[page_index - 1].urls.get("square_medium", "")
-        if not source_url:
-            raise ThumbnailProxyError("敏感作品缺少 square_medium 缩略图地址")
-        try:
-            return rewrite_image_url(source_url, "i.pixiv.re")
-        except (MetadataError, ValueError) as exc:
-            raise ThumbnailProxyError("敏感作品缩略图地址校验失败") from exc
-
-    async def _prepare_artwork_image(
+    async def _prepare_artwork_item(
         self,
-        artwork,
-        event: AstrMessageEvent,
+        artwork: Artwork,
+        actual_search: str,
         page_index: int,
         preferred_quality: str,
-    ) -> DownloadedImage | str:
-        """敏感缩略图使用受校验的反代 URL；其他图片保持下载字节路径。"""
+    ) -> ArtworkMessageItem:
+        """为通过会话内容策略的作品准备详情和可选图片。"""
 
-        thumbnail_url = self._sensitive_thumbnail_url(artwork, event, page_index)
-        if thumbnail_url:
-            return thumbnail_url
-        return await self.image_proxy.fetch(
-            artwork.pages[page_index - 1],
-            preferred_quality,
+        link_only = self._cfg_bool("sensitive_thumbnail_proxy_enabled", False) and (
+            artwork.rating in {Rating.R18, Rating.R18G}
         )
+        info_text = format_artwork_info(
+            artwork, actual_search, page_index, require_original_url=link_only
+        )
+        image = None
+        if not link_only:
+            image = await self.image_proxy.fetch(artwork.pages[page_index - 1], preferred_quality)
+        return ArtworkMessageItem(info_text=info_text, page_text="", image=image)
 
     def _cfg_int(self, key: str, default: int, minimum: int, maximum: int) -> int:
         try:
@@ -712,7 +688,7 @@ class PixivLookupPlugin(Star):
 
         if sensitive:
             return (
-                f"{content_name}发送失败或状态未知：OneBot 适配器发送图片时发生错误，"
+                f"{content_name}发送失败或状态未知：OneBot 适配器发送作品时发生错误，"
                 "插件未取得消息 ID，无法安排自动撤回，请立即检查会话"
             )
         return f"{content_name}发送失败或状态未知：请检查适配器日志后再重试"
@@ -734,9 +710,9 @@ class PixivLookupPlugin(Star):
         stage = exc.diagnostics.get("stage")
         before_call = stage in ("routing", "build_payload")
         delivery_state = "partial" if confirmed_messages else "unknown"
-        summary = "批量图片发送异常"
+        summary = "批量作品发送异常"
         if before_call:
-            summary = "批量图片请求尚未调用 OneBot 就失败"
+            summary = "批量作品请求尚未调用 OneBot 就失败"
             failure_kind = str(stage)
             if not confirmed_messages:
                 delivery_state = "not_submitted"
@@ -963,7 +939,7 @@ class PixivLookupPlugin(Star):
         sensitive_count = 0
         blocked = 0
         download_failed = 0
-        thumbnail_failed = 0
+        original_url_failed = 0
         metadata_failed = 0
         for artwork in candidates:
             if artwork.artwork_type.casefold() == "manga":
@@ -972,14 +948,11 @@ class PixivLookupPlugin(Star):
                 blocked += 1
                 continue
             try:
-                image = await self._prepare_artwork_image(
-                    artwork,
-                    event,
-                    1,
-                    self._cfg_str("image_size", "large"),
+                item = await self._prepare_artwork_item(
+                    artwork, "随机推荐", 1, self._cfg_str("image_size", "large")
                 )
-            except ThumbnailProxyError:
-                thumbnail_failed += 1
+            except OriginalProxyError:
+                original_url_failed += 1
                 continue
             except (ImageDownloadError, MetadataError):
                 download_failed += 1
@@ -992,11 +965,6 @@ class PixivLookupPlugin(Star):
                 download_failed += 1
                 continue
 
-            item = ArtworkMessageItem(
-                info_text=format_artwork_info(artwork, "随机推荐"),
-                page_text="",
-                image=image,
-            )
             all_items.append(item)
             if artwork.rating in {Rating.R18, Rating.R18G}:
                 sensitive_count += 1
@@ -1020,7 +988,7 @@ class PixivLookupPlugin(Star):
         header = f"Pixiv 随机推荐 · {label}"
         if all_items and (
             as_forward and count > 1 and event.get_platform_name() == "aiocqhttp"
-            and all(not isinstance(item.image, str) for item in all_items)
+            and all(item.image is not None for item in all_items)
             and not (has_sensitive and session_policy.recall_enabled)
         ):
             yield self._native_forward_result(event, header, all_items)
@@ -1058,8 +1026,8 @@ class PixivLookupPlugin(Star):
             skipped.append(f"分级或屏蔽词规则跳过 {blocked} 张")
         if download_failed:
             skipped.append(f"图片下载失败 {download_failed} 张")
-        if thumbnail_failed:
-            skipped.append(f"敏感作品缩略图地址无效，已停止发送 {thumbnail_failed} 张")
+        if original_url_failed:
+            skipped.append(f"敏感作品原图反代地址缺失或无效，已停止发送 {original_url_failed} 张")
         if len(all_items) < count and not skipped:
             metadata_failed = max(0, count - len(all_items))
             if metadata_failed:
@@ -1115,18 +1083,14 @@ class PixivLookupPlugin(Star):
                 return
 
             preferred_quality = self._cfg_str("image_size", "large")
-            image = await self._prepare_artwork_image(
-                artwork,
-                event,
-                page_index,
-                preferred_quality,
+            item = await self._prepare_artwork_item(
+                artwork, f"作品 ID {illust_id}", page_index, preferred_quality
             )
-            info_text = format_artwork_info(artwork, f"作品 ID {illust_id}", page_index)
-            page_text = ""
+            image = item.image
             message_id = await self.sender.send_artwork(
                 event,
-                info_text,
-                page_text,
+                item.info_text,
+                item.page_text,
                 image,
                 as_forward=self._cfg_bool("send_as_forward", True),
             )
@@ -1140,12 +1104,8 @@ class PixivLookupPlugin(Star):
                     illust_id=illust_id,
                     page=page_index,
                     pages=artwork.page_count,
-                    quality=(
-                        image.quality
-                        if isinstance(image, DownloadedImage)
-                        else "square_medium_url"
-                    ),
-                    proxy=image.proxy_host if isinstance(image, DownloadedImage) else "i.pixiv.re",
+                    quality=image.quality if image is not None else "original_link",
+                    proxy=image.proxy_host if image is not None else "i.pixiv.re",
                     rating=artwork.rating.value,
                 )
         except ConfigurationError:
@@ -1155,8 +1115,8 @@ class PixivLookupPlugin(Star):
             )
         except ArtworkNotFoundError:
             yield event.plain_result("未找到该作品：作品可能不存在、已删除或当前账号不可见。")
-        except ThumbnailProxyError:
-            yield event.plain_result("敏感作品缩略图反代地址无效，已停止发送。")
+        except OriginalProxyError:
+            yield event.plain_result("敏感作品原图反代地址缺失或无效，已停止发送。")
         except MetadataError:
             yield event.plain_result("作品元数据不完整，无法安全确认分级或图片地址，已停止发送。")
         except ProviderError as exc:
@@ -1296,7 +1256,7 @@ class PixivLookupPlugin(Star):
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
-            thumbnail_failed: list[str] = []
+            original_url_failed: list[str] = []
             preferred_quality = self._cfg_str("image_size", "large")
 
             for entry in selected:
@@ -1317,14 +1277,11 @@ class PixivLookupPlugin(Star):
                         )
                     continue
                 try:
-                    image = await self._prepare_artwork_image(
-                        artwork,
-                        event,
-                        1,
-                        preferred_quality,
+                    item = await self._prepare_artwork_item(
+                        artwork, f"画师 ID {artist_id}", 1, preferred_quality
                     )
-                except ThumbnailProxyError:
-                    thumbnail_failed.append(str(artwork.illust_id))
+                except OriginalProxyError:
+                    original_url_failed.append(str(artwork.illust_id))
                     continue
                 except (ImageDownloadError, MetadataError) as exc:
                     download_failed.append(str(artwork.illust_id))
@@ -1337,12 +1294,6 @@ class PixivLookupPlugin(Star):
                         )
                     continue
 
-                page_text = ""
-                item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, f"画师 ID {artist_id}"),
-                    page_text=page_text,
-                    image=image,
-                )
                 all_items.append(item)
                 if artwork.rating in {Rating.R18, Rating.R18G}:
                     sensitive_count += 1
@@ -1353,9 +1304,9 @@ class PixivLookupPlugin(Star):
                 problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
-            if thumbnail_failed:
+            if original_url_failed:
                 problems.append(
-                    "敏感作品缩略图地址无效，已停止发送：" + "、".join(thumbnail_failed)
+                    "敏感作品原图反代地址缺失或无效，已停止发送：" + "、".join(original_url_failed)
                 )
 
             message_ids: tuple[str, ...] = ()
@@ -1603,7 +1554,7 @@ class PixivLookupPlugin(Star):
             blocked: list[str] = []
             metadata_failed: list[str] = []
             download_failed: list[str] = []
-            thumbnail_failed: list[str] = []
+            original_url_failed: list[str] = []
             preferred_quality = self._cfg_str("image_size", "large")
             session_policy = self._session_policy(event)
             eligible = []
@@ -1631,22 +1582,16 @@ class PixivLookupPlugin(Star):
             for _entry, artwork in eligible:
                 try:
                     # 标签搜索的最后一个数字是搜索结果页，多图作品固定发送首图。
-                    image = await self._prepare_artwork_image(
-                        artwork, event, 1, preferred_quality
+                    item = await self._prepare_artwork_item(
+                        artwork, used_word, 1, preferred_quality
                     )
-                except ThumbnailProxyError:
-                    thumbnail_failed.append(str(artwork.illust_id))
+                except OriginalProxyError:
+                    original_url_failed.append(str(artwork.illust_id))
                     continue
                 except (ImageDownloadError, MetadataError):
                     download_failed.append(str(artwork.illust_id))
                     continue
 
-                page_text = ""
-                item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, used_word),
-                    page_text=page_text,
-                    image=image,
-                )
                 all_items.append(item)
                 if artwork.rating in {Rating.R18, Rating.R18G}:
                     sensitive_count += 1
@@ -1658,9 +1603,9 @@ class PixivLookupPlugin(Star):
                     problems.append("元数据异常：" + "、".join(metadata_failed))
             if download_failed:
                 problems.append("图片下载失败：" + "、".join(download_failed))
-            if thumbnail_failed:
+            if original_url_failed:
                 problems.append(
-                    "敏感作品缩略图地址无效，已停止发送：" + "、".join(thumbnail_failed)
+                    "敏感作品原图反代地址缺失或无效，已停止发送：" + "、".join(original_url_failed)
                 )
 
             message_ids: tuple[str, ...] = ()

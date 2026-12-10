@@ -75,7 +75,7 @@ class MessageSender(Protocol):
         event: Any,
         info_text: str,
         page_text: str,
-        image: DownloadedImage,
+        image: DownloadedImage | None,
         *,
         as_forward: bool,
     ) -> str:

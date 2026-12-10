@@ -101,8 +101,8 @@ class DownloadedImage:
 
 @dataclass(slots=True, frozen=True)
 class ArtworkMessageItem:
-    """批量 OneBot 消息中的一个已下载图文项目。"""
+    """一件作品的详情和可选的已下载图片。"""
 
     info_text: str
     page_text: str
-    image: DownloadedImage | str
+    image: DownloadedImage | None

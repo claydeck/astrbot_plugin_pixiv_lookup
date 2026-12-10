@@ -40,10 +40,10 @@
         "hint": "原图过大或所选尺寸不可用时会向更小尺寸降级，并在作品信息中标出实际尺寸。"
       },
       "sensitive_thumbnail_proxy_enabled": {
-        "description": "敏感作品仅发送缩略图反代 URL",
+        "description": "敏感作品只发原图反代链接和详情",
         "type": "bool",
         "default": false,
-        "hint": "仅对当前 UMO 策略允许的 R18/R18G 作品生效，发送 square_medium 的 i.pixiv.re 地址。地址缺失或校验失败时停止发送该作品并提示错误；全年龄作品不受影响。"
+        "hint": "对当前 UMO 策略允许的 R18/R18G 发送作品详情和纯文本 i.pixiv.re 原图链接，跳过图片下载。缺少有效原图地址时跳过该作品并报错。全年龄作品照常发图。"
       },
       "send_as_forward": {
         "description": "使用合并转发发送",

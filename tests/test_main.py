@@ -11,7 +11,6 @@ import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     ImageDownloadError,
-    MetadataError,
     ProviderError,
 )
 from astrbot_plugin_pixiv_lookup_claydeck.main import (
@@ -500,44 +499,6 @@ def make_artwork(rating=Rating.SAFE):
     )
 
 
-@pytest.mark.anyio
-async def test_sensitive_thumbnail_url_skips_download_and_invalid_url_fails_closed():
-    r18 = replace(
-        make_artwork(Rating.R18),
-        pages=(
-            ArtworkPage(
-                1,
-                {
-                    "large": "https://i.pximg.net/1.jpg",
-                    "square_medium": "https://i.pximg.net/1_square.jpg",
-                },
-            ),
-        ),
-    )
-    plugin = PixivLookupPlugin(
-        object(),
-        {
-            "sensitive_thumbnail_proxy_enabled": True,
-            "r18_enabled": True,
-        },
-    )
-    proxy = FakeProxy()
-    plugin.image_proxy = proxy
-
-    image_payload = await plugin._prepare_artwork_image(r18, FakeEvent(), 1, "large")
-
-    assert image_payload == "https://i.pixiv.re/1_square.jpg"
-    assert proxy.calls == []
-
-    invalid = replace(
-        r18,
-        pages=(ArtworkPage(1, {"square_medium": "https://example.com/1.jpg"}),),
-    )
-    with pytest.raises(MetadataError, match="缩略图地址校验失败"):
-        await plugin._prepare_artwork_image(invalid, FakeEvent(), 1, "large")
-    assert proxy.calls == []
-
-
 def make_artist_works(*artworks, exhausted=True):
     return ArtistWorks(
         profile=ArtistProfile(42, "画师", "artist", len(artworks)),
@@ -636,6 +597,129 @@ class FakeEvent:
 
     def get_self_id(self):
         return "42"
+
+
+class RecordingOneBotEvent(FakeEvent):
+    def __init__(self, umo="onebot:GroupMessage:default"):
+        super().__init__(umo)
+        self.bot = self
+        self.calls = []
+
+    def get_platform_name(self):
+        return "aiocqhttp"
+
+    def get_group_id(self):
+        return "10001"
+
+    async def call_action(self, action, **payload):
+        self.calls.append((action, payload))
+        return {"message_id": 88}
+
+
+def sensitive_link_artwork(rating=Rating.R18, original_url="https://i.pximg.net/img-original/1_p0.jpg"):
+    return replace(
+        make_artwork(rating),
+        pages=(ArtworkPage(1, {
+            "original": original_url,
+            "large": "https://i.pximg.net/img-master/1_p0_master1200.jpg",
+            "square_medium": "https://i.pximg.net/c/360x360/1_p0_square1200.jpg",
+        }),),
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("rating", "as_forward"), [(Rating.R18, True), (Rating.R18G, False)])
+async def test_pi_only_sends_text_for_sensitive_link_mode(rating, as_forward):
+    event = RecordingOneBotEvent("onebot:GroupMessage:10001")
+    plugin = PixivLookupPlugin(object(), {
+        "sensitive_thumbnail_proxy_enabled": True,
+        "send_as_forward": as_forward,
+        "session_policies": [{
+            "sessions": [event.unified_msg_origin],
+            "r18_enabled": rating is Rating.R18,
+            "r18g_enabled": rating is Rating.R18G,
+        }],
+    })
+    plugin.provider = FakeProvider(sensitive_link_artwork(rating))
+    plugin.image_proxy = FakeProxy()
+    plugin.recall_manager = FakeRecall()
+
+    assert [result async for result in plugin.pixiv_lookup(event, "123")] == []
+    assert plugin.image_proxy.calls == []
+    (action, payload), = event.calls
+    if as_forward:
+        assert action == "send_group_forward_msg"
+        segments = payload["messages"][0]["data"]["content"]
+    else:
+        assert action == "send_group_msg"
+        segments = payload["message"]
+    assert [segment["type"] for segment in segments] == ["text"]
+    text = segments[0]["data"]["text"]
+    assert "作品 ID：123" in text
+    assert text.count("https://i.pixiv.re/img-original/1_p0.jpg") == 1
+    assert "square1200" not in text and "master1200" not in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("original_url", ["", "https://example.com/1.jpg", "https://i.pximg.net/"])
+async def test_pi_rejects_invalid_original_link_without_download_or_send(original_url):
+    event = RecordingOneBotEvent()
+    plugin = PixivLookupPlugin(object(), {
+        "sensitive_thumbnail_proxy_enabled": True,
+        "r18_enabled": True,
+    })
+    plugin.provider = FakeProvider(sensitive_link_artwork(original_url=original_url))
+    plugin.image_proxy = FakeProxy()
+
+    results = [result async for result in plugin.pixiv_lookup(event, "123")]
+
+    assert results == ["敏感作品原图反代地址缺失或无效，已停止发送。"]
+    assert plugin.image_proxy.calls == []
+    assert event.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("query", ["2", "白丝 2"])
+async def test_p_sends_mixed_link_and_image_in_one_recalled_card(monkeypatch, query):
+    monkeypatch.setattr(random, "shuffle", lambda _: None)
+    safe = replace(make_artwork(), illust_id=301)
+    sensitive = replace(sensitive_link_artwork(), illust_id=302)
+    page = TagSearchPage(
+        (TagSearchEntry(1, 301, safe), TagSearchEntry(2, 302, sensitive)), 1, True, "白丝"
+    )
+
+    class MixedProvider(FakeProvider):
+        async def get_recommended_artworks(self, *, limit):
+            return [safe, sensitive]
+
+    event = RecordingOneBotEvent()
+    plugin = PixivLookupPlugin(object(), {
+        "pixiv_refresh_token": "test-token",
+        "sensitive_thumbnail_proxy_enabled": True,
+        "r18_enabled": True,
+    })
+    plugin.provider = MixedProvider(safe, tag_page=page)
+    plugin.image_proxy = FakeProxy()
+    plugin.recall_manager = FakeRecall()
+
+    results = [result async for result in plugin.pixiv_random(event, query)]
+
+    assert results == (["随机推荐请求 2 张，已确认发送 2 张。"] if query == "2" else [])
+    assert plugin.image_proxy.calls == [(1, "large")]
+    (action, payload), = event.calls
+    assert action == "send_group_forward_msg"
+    segments = [segment for node in payload["messages"] for segment in node["data"]["content"]]
+    assert sum(segment["type"] == "image" for segment in segments) == 1
+    assert "作品 ID：301" in segments[-2]["data"]["text"]
+    assert segments[-1]["type"] == "text"
+    assert "作品 ID：302" in segments[-1]["data"]["text"]
+    assert "图片地址：https://i.pixiv.re/img-original/1_p0.jpg" in segments[-1]["data"]["text"]
+    if query == "2":
+        assert len(payload["messages"]) == 2
+        assert [segment["type"] for segment in payload["messages"][1]["data"]["content"]] == [
+            "image", "text", "text"
+        ]
+    assert plugin.recall_manager.calls == [(event.bot, "88", "42", 120)]
 
 
 @pytest.mark.anyio

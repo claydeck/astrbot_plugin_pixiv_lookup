@@ -6,7 +6,6 @@ import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
     MessageSendError,
-    MetadataError,
 )
 from astrbot_plugin_pixiv_lookup_claydeck.messaging import (
     OneBotMessageSender,
@@ -316,35 +315,33 @@ async def test_batch_normal_rejects_untrusted_image_url():
 
 
 @pytest.mark.anyio
-async def test_batch_sends_validated_thumbnail_url_without_base64_download():
-    item = batch_item()
+@pytest.mark.parametrize(
+    ("as_forward", "pack_forward_images"), [(False, False), (True, False), (True, True)]
+)
+async def test_batch_sends_original_link_as_text_and_preserves_normal_image(
+    as_forward, pack_forward_images,
+):
     event = FakeEvent()
-    await OneBotMessageSender().send_artworks(
+    link_text = "图片地址：https://i.pixiv.re/img-original/2_p0.jpg"
+    assert await OneBotMessageSender().send_artworks(
         event,
-        "敏感作品",
-        [ArtworkMessageItem(item.info_text, item.page_text, "https://i.pximg.net/img/1_square.jpg")],
-        as_forward=True,
-    )
+        "混合作品",
+        [batch_item(), ArtworkMessageItem(link_text, "", None)],
+        as_forward=as_forward,
+        pack_forward_images=pack_forward_images,
+    ) == ("987",)
 
-    action, payload = event.bot.calls[0]
-    assert action == "send_group_forward_msg"
-    image_file = payload["messages"][0]["data"]["content"][0]["data"]["file"]
-    assert image_file == "https://i.pixiv.re/img/1_square.jpg"
-
-
-@pytest.mark.anyio
-async def test_batch_rejects_invalid_thumbnail_url_before_sending():
-    event = FakeEvent()
-    with pytest.raises(BatchMessageSendError) as error:
-        await OneBotMessageSender().send_artworks(
-            event,
-            "敏感作品",
-            [ArtworkMessageItem("作品", "", "https://example.com/image.jpg")],
-            as_forward=True,
-        )
-
-    assert isinstance(error.value.__cause__, MetadataError)
-    assert event.bot.calls == []
+    (action, payload), = event.bot.calls
+    if as_forward:
+        assert action == "send_group_forward_msg"
+        segments = [segment for node in payload["messages"] for segment in node["data"]["content"]]
+    else:
+        assert action == "send_group_msg"
+        segments = payload["message"]
+    images = [segment for segment in segments if segment["type"] == "image"]
+    assert len(images) == 1
+    assert link_text in segments[-1]["data"]["text"]
+    assert segments[-1]["type"] == "text"
 
 
 @pytest.mark.anyio

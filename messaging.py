@@ -18,15 +18,11 @@ MAX_BATCH_MESSAGE_BYTES = 50 * 1024 * 1024
 
 
 def _image_segment(
-    image: DownloadedImage | str,
+    image: DownloadedImage,
     *,
     inline: bool = False,
 ) -> dict[str, Any]:
-    """发送图片字节或经过白名单校验的图片 URL。"""
-
-    if isinstance(image, str):
-        file = rewrite_image_url(image, "i.pixiv.re")
-        return {"type": "image", "data": {"file": file}}
+    """为已下载的图片构造 OneBot 图片段。"""
 
     file = ""
     if not inline and image.source_url:
@@ -49,12 +45,9 @@ def random_forward_card(header: str, items: list[ArtworkMessageItem]) -> Nodes:
 
     content: list[Image | Plain] = []
     for item in items:
-        content.extend(
-            [
-                Image.fromBytes(item.image.data),
-                Plain(_join_detail(item.info_text, item.page_text)),
-            ],
-        )
+        if item.image is not None:
+            content.append(Image.fromBytes(item.image.data))
+        content.append(Plain(_join_detail(item.info_text, item.page_text)))
     return Nodes(nodes=[
         Node(name="PixivBot", content=[Plain(header)]),
         Node(name="PixivBot", content=content),
@@ -63,6 +56,14 @@ def random_forward_card(header: str, items: list[ArtworkMessageItem]) -> Nodes:
 
 def _text_segment(text: str) -> dict[str, Any]:
     return {"type": "text", "data": {"text": text}}
+
+
+def _artwork_segments(
+    image: DownloadedImage | None, text: str, *, inline: bool = False
+) -> list[dict[str, Any]]:
+    if image is None:
+        return [_text_segment(text)]
+    return [_image_segment(image, inline=inline), _text_segment(text)]
 
 
 def _join_detail(info_text: str, page_text: str) -> str:
@@ -93,7 +94,7 @@ def split_artwork_items(
     current: list[ArtworkMessageItem] = []
     current_size = 0
     for item in items:
-        item_size = len(item.image.data) if isinstance(item.image, DownloadedImage) else 0
+        item_size = len(item.image.data) if item.image is not None else 0
         if current and current_size + item_size > max_bytes:
             chunks.append(current)
             current = []
@@ -141,7 +142,7 @@ class OneBotMessageSender:
         event: Any,
         info_text: str,
         page_text: str,
-        image: DownloadedImage | str,
+        image: DownloadedImage | None,
         *,
         as_forward: bool,
     ) -> str:
@@ -150,12 +151,10 @@ class OneBotMessageSender:
             raise MessageSendError("当前事件没有可用的 OneBot 客户端")
         is_group, target_id, routing = self._routing(event)
         try:
+            text = _join_detail(info_text, page_text)
+            content = _artwork_segments(image, text, inline=as_forward)
             if as_forward:
                 self_id = str(event.get_self_id() or "0")
-                content = [
-                    _image_segment(image, inline=True),
-                    _text_segment(_join_detail(info_text, page_text)),
-                ]
                 messages = [self._forward_node(self_id, content)]
                 action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
                 target_key = "group_id" if is_group else "user_id"
@@ -165,15 +164,12 @@ class OneBotMessageSender:
                 target_key = "group_id" if is_group else "user_id"
                 payload = {
                     target_key: int(target_id),
-                    "message": [
-                        _image_segment(image),
-                        _text_segment(_join_detail(info_text, page_text)),
-                    ],
+                    "message": content,
                     **routing,
                 }
             response = await bot.call_action(action, **payload)
         except Exception as exc:
-            raise MessageSendError("OneBot 发送图片失败") from exc
+            raise MessageSendError("OneBot 发送作品失败") from exc
 
         message_id = extract_message_id(response)
         if message_id is None:
@@ -201,7 +197,7 @@ class OneBotMessageSender:
         except MessageSendError as exc:
             raise BatchMessageSendError(
                 "无法确定 OneBot 批量发送路由",
-                image_count=len(items),
+                image_count=sum(item.image is not None for item in items),
                 diagnostics={"send_id": uuid4().hex[:12], "stage": "routing"},
             ) from exc
         # 合并转发一次提交一张卡片。
@@ -215,6 +211,7 @@ class OneBotMessageSender:
             target_key = "group_id" if is_group else "user_id"
             action = "send_group" if is_group else "send_private"
             action += "_forward_msg" if as_forward else "_msg"
+            image_count = sum(item.image is not None for item in chunk)
             diagnostics: dict[str, object] = {
                 "send_id": uuid4().hex[:12],
                 "stage": "build_payload",
@@ -223,9 +220,10 @@ class OneBotMessageSender:
                 "target_suffix": f"***{target_id[-4:]}" if len(target_id) > 4 else "***",
                 "batch": f"{chunk_index}/{len(chunks)}",
                 "image_bytes": ",".join(
-                    str(len(item.image.data)) if isinstance(item.image, DownloadedImage) else "url"
+                    str(len(item.image.data)) if item.image is not None else "0"
                     for item in chunk
                 ),
+                "text_only_items": len(chunk) - image_count,
             }
             try:
                 if as_forward:
@@ -233,10 +231,8 @@ class OneBotMessageSender:
                     if pack_forward_images:
                         artwork_content = []
                         for item in chunk:
-                            artwork_content.extend([
-                                _image_segment(item.image, inline=True),
-                                _text_segment(_join_detail(item.info_text, item.page_text)),
-                            ])
+                            text = _join_detail(item.info_text, item.page_text)
+                            artwork_content.extend(_artwork_segments(item.image, text, inline=True))
                         messages = [
                             self._forward_node(self_id, [_text_segment(chunk_header)]),
                             self._forward_node(self_id, artwork_content),
@@ -247,9 +243,9 @@ class OneBotMessageSender:
                             text = _join_detail(item.info_text, item.page_text)
                             if index == 0 and chunk_header:
                                 text = chunk_header + "\n" + text
-                            messages.append(self._forward_node(self_id, [
-                                _image_segment(item.image, inline=True), _text_segment(text),
-                            ]))
+                            messages.append(self._forward_node(
+                                self_id, _artwork_segments(item.image, text, inline=True)
+                            ))
                     payload = {target_key: int(target_id), "messages": messages, **routing}
                     segments = [segment for node in messages for segment in node["data"]["content"]]
                     diagnostics["node_count"] = len(messages)
@@ -257,14 +253,8 @@ class OneBotMessageSender:
                 else:
                     message = [_text_segment(chunk_header)]
                     for item in chunk:
-                        message.extend(
-                            [
-                                _image_segment(item.image),
-                                _text_segment(
-                                    "\n\n" + _join_detail(item.info_text, item.page_text),
-                                ),
-                            ],
-                        )
+                        text = "\n\n" + _join_detail(item.info_text, item.page_text)
+                        message.extend(_artwork_segments(item.image, text))
                     payload = {target_key: int(target_id), "message": message, **routing}
                     segments = message
                     diagnostics["node_count"] = 0
@@ -283,18 +273,18 @@ class OneBotMessageSender:
                     f"{key}={value}" for key, value in diagnostics.items() if key != "stage"
                 )
                 logger.info(
-                    f"[PixivLookup] 调用 OneBot 发送批量图片 stage=call_action "
-                    f"action={action} image_count={len(chunk)} {request_summary}"
+                    f"[PixivLookup] 调用 OneBot 发送批量作品 stage=call_action "
+                    f"action={action} image_count={image_count} {request_summary}"
                 )
                 diagnostics["stage"] = "call_action"
                 started = time.monotonic()
                 response = await bot.call_action(action, **payload)
             except Exception as exc:
                 raise BatchMessageSendError(
-                    "OneBot 批量发送图片失败",
+                    "OneBot 批量发送作品失败",
                     tuple(message_ids),
                     action=action,
-                    image_count=len(chunk),
+                    image_count=image_count,
                     duration_ms=int((time.monotonic() - started) * 1000),
                     diagnostics=diagnostics,
                 ) from exc
@@ -314,7 +304,7 @@ class OneBotMessageSender:
                     "OneBot 未返回 message_id，无法保证撤回",
                     tuple(message_ids),
                     action=action,
-                    image_count=len(chunk),
+                    image_count=image_count,
                     duration_ms=duration_ms,
                     diagnostics=diagnostics,
                 )
