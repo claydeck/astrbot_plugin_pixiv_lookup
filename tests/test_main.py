@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
 import types
 from dataclasses import replace
@@ -18,6 +19,7 @@ from astrbot_plugin_pixiv_lookup_claydeck.main import (
     PLUGIN_VERSION,
     TEMP_ARTIST_COMMAND,
     TEMP_ARTWORK_COMMAND,
+    TEMP_RANDOM_COMMAND,
     TEMP_TAG_COMMAND,
     PixivLookupPlugin,
     _safe_send_error_text,
@@ -101,6 +103,7 @@ def test_config_schema_has_required_defaults_and_ranges():
     assert list(schema) == [
         "global_settings",
         "pixiv_connection",
+        "random_query",
         "artwork_query",
         "artist_query",
         "tag_query",
@@ -108,6 +111,7 @@ def test_config_schema_has_required_defaults_and_ranges():
     ]
     global_items = schema["global_settings"]["items"]
     connection_items = schema["pixiv_connection"]["items"]
+    random_items = schema["random_query"]["items"]
     artwork_items = schema["artwork_query"]["items"]
     artist_items = schema["artist_query"]["items"]
     tag_items = schema["tag_query"]["items"]
@@ -131,6 +135,10 @@ def test_config_schema_has_required_defaults_and_ranges():
         "global_safety_terms",
         "keyword_match_mode",
     ]
+    assert list(random_items) == ["random_command_name", "random_max_results"]
+    assert random_items["random_command_name"]["default"] == "p"
+    assert random_items["random_max_results"]["default"] == 10
+    assert random_items["random_max_results"]["slider"] == {"min": 1, "max": 10, "step": 1}
     assert list(artist_items) == ["artist_command_name", "artist_max_results"]
     assert list(tag_items) == [
         "tag_command_name",
@@ -267,19 +275,26 @@ async def test_command_name_is_synchronized(monkeypatch):
     install_command_module(monkeypatch, rename)
     plugin = PixivLookupPlugin(
         object(),
-        {"command_name": "/pixiv", "tag_command_name": "/tags"},
+        {
+            "random_query": {"random_command_name": "/random"},
+            "command_name": "/pixiv",
+            "tag_command_name": "/tags",
+        },
     )
     plugin.file_logs = FakeLog()
     await plugin._configure_commands()
     assert [call[1] for call in calls] == [
+        TEMP_RANDOM_COMMAND,
         TEMP_ARTWORK_COMMAND,
         TEMP_ARTIST_COMMAND,
         TEMP_TAG_COMMAND,
+        "random",
         "pixiv",
         "pa",
         "tags",
     ]
-    assert len(plugin._command_records) == 3
+    assert plugin._active_commands["random"] == "random"
+    assert len(plugin._command_records) == 4
 
 
 @pytest.mark.anyio
@@ -296,15 +311,17 @@ async def test_command_conflict_falls_back_to_pi(monkeypatch):
     plugin.file_logs = FakeLog()
     await plugin._configure_commands()
     assert calls == [
+        TEMP_RANDOM_COMMAND,
         TEMP_ARTWORK_COMMAND,
         TEMP_ARTIST_COMMAND,
         TEMP_TAG_COMMAND,
+        "p",
         "occupied",
         "pi",
         "pa",
         "pt",
     ]
-    assert len(plugin._command_records) == 3
+    assert len(plugin._command_records) == 4
 
 
 @pytest.mark.anyio
@@ -317,14 +334,16 @@ async def test_two_configured_commands_cannot_have_the_same_name(monkeypatch):
     install_command_module(monkeypatch, rename)
     plugin = PixivLookupPlugin(
         object(),
-        {"command_name": "same", "artist_command_name": "/same"},
+        {"random_query": {"random_command_name": "/same"}, "command_name": "same"},
     )
     plugin.file_logs = FakeLog()
     await plugin._configure_commands()
     assert calls == [
+        TEMP_RANDOM_COMMAND,
         TEMP_ARTWORK_COMMAND,
         TEMP_ARTIST_COMMAND,
         TEMP_TAG_COMMAND,
+        "p",
         DEFAULT_COMMAND,
         DEFAULT_ARTIST_COMMAND,
         "pt",
@@ -340,20 +359,22 @@ async def test_phelp_is_reserved_from_query_command_renaming(monkeypatch):
         calls.append(command)
 
     install_command_module(monkeypatch, rename)
-    plugin = PixivLookupPlugin(object(), {"command_name": "phelp"})
+    plugin = PixivLookupPlugin(object(), {"random_query": {"random_command_name": "phelp"}})
     plugin.file_logs = FakeLog()
 
     await plugin._configure_commands()
 
     assert calls == [
+        TEMP_RANDOM_COMMAND,
         TEMP_ARTWORK_COMMAND,
         TEMP_ARTIST_COMMAND,
         TEMP_TAG_COMMAND,
+        "p",
         "pi",
         "pa",
         "pt",
     ]
-    assert plugin._active_commands["artwork"] == "pi"
+    assert plugin._active_commands["random"] == "p"
     assert any(
         event[1] == "command_reserved_conflict"
         for event in plugin.file_logs.events
@@ -540,7 +561,7 @@ class FakeSender:
         self.calls.append((page, as_forward))
         return "88"
 
-    async def send_artworks(self, event, header, items, *, as_forward):
+    async def send_artworks(self, event, header, items, *, as_forward, pack_forward_images=False):
         self.batch_calls.append((header, items, as_forward))
         return (str(90 + len(self.batch_calls)),)
 
@@ -578,10 +599,11 @@ class FakeEvent:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("timeout", [False, True])
-async def test_random_two_artworks_are_sent_in_one_forward_card(monkeypatch, timeout):
+async def test_random_recallable_artworks_are_sent_in_one_forward_card(monkeypatch, timeout):
     from astrbot.api import logger
 
     console = []
+    monkeypatch.setattr(random, "shuffle", lambda _: None)
     monkeypatch.setattr(logger, "info", console.append)
     monkeypatch.setattr(logger, "warning", console.append)
 
@@ -611,11 +633,12 @@ async def test_random_two_artworks_are_sent_in_one_forward_card(monkeypatch, tim
 
     class RecommendedProvider:
         async def get_recommended_artworks(self, *, limit):
-            return [replace(make_artwork(), illust_id=illust_id) for illust_id in (100, 101)]
+            return [replace(make_artwork(Rating.R18), illust_id=i) for i in (100, 101)]
 
     event = OneBotEvent()
     event.bot = ForwardBot()
-    plugin = PixivLookupPlugin(object(), {"pixiv_refresh_token": "test-token"})
+    plugin = PixivLookupPlugin(object(), {"pixiv_refresh_token": "test-token", "r18_enabled": True})
+    plugin.recall_manager = FakeRecall()
     plugin.provider = RecommendedProvider()
     plugin.image_proxy = FakeProxy()
     plugin.file_logs = FakeLog()
@@ -645,28 +668,95 @@ async def test_random_two_artworks_are_sent_in_one_forward_card(monkeypatch, tim
         assert failure["send_id"] == send_id.removeprefix("send_id=")
         assert failure["reported_timeout_ms"] == 15000
     else:
+        assert plugin.recall_manager.calls[0][1] == "88"
         assert "stage=confirmed" in outcome
         assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
     (action, payload), = event.bot.calls
     assert action == "send_group_forward_msg"
     assert payload["group_id"] == 10001
     nodes = payload["messages"]
-    assert len(nodes) == 2
-    texts = []
-    for node in nodes:
-        assert node["type"] == "node"
-        text, picture = node["data"]["content"]
-        texts.append(text["data"]["text"])
-        assert picture == {"type": "image", "data": {"file": "base64://aW1hZ2U="}}
-    assert any("作品 100，" in text for text in texts)
-    assert any("作品 101，" in text for text in texts)
+    header, artwork = nodes
+    assert header["type"] == artwork["type"] == "node"
+    (title,) = header["data"]["content"]
+    assert title == {"type": "text", "data": {"text": "Pixiv 随机推荐 · 敏感随机作品"}}
+    first_image, first_detail, second_image, second_detail = artwork["data"]["content"]
+    assert first_image == second_image == {"type": "image", "data": {"file": "base64://aW1hZ2U="}}
+    assert first_detail["type"] == second_detail["type"] == "text"
+    assert "作品 ID：100" in first_detail["data"]["text"]
+    assert "作品 ID：101" in second_detail["data"]["text"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("rating", "r18_enabled", "r18g_enabled", "label"),
+    [
+        (Rating.SAFE, False, False, "全年龄随机作品"),
+        (Rating.SAFE, True, False, "随机作品"),
+        (Rating.SAFE, False, True, "随机作品"),
+        (Rating.R18, True, False, "敏感随机作品"),
+    ],
+)
+async def test_random_multi_yields_one_native_card(
+    monkeypatch, rating, r18_enabled, r18g_enabled, label,
+):
+    from astrbot.api.message_components import Image, Nodes, Plain
+
+    monkeypatch.setattr(random, "shuffle", lambda _: None)
+
+    class RecommendedProvider:
+        async def get_recommended_artworks(self, *, limit):
+            return [replace(make_artwork(rating), illust_id=i) for i in (100, 101)]
+
+    class Event(FakeEvent):
+        def get_platform_name(self):
+            return "aiocqhttp"
+
+        def chain_result(self, chain):
+            return chain
+
+    umo = "onebot:GroupMessage:123"
+    plugin = PixivLookupPlugin(
+        object(),
+        {
+            "pixiv_refresh_token": "test-token",
+            "r18_enabled": not r18_enabled,
+            "r18g_enabled": not r18g_enabled,
+            "session_policies": [{
+                "sessions": [umo],
+                "r18_enabled": r18_enabled,
+                "r18g_enabled": r18g_enabled,
+                "recall_enabled": False,
+            }],
+        },
+    )
+    plugin.provider = RecommendedProvider()
+    plugin.image_proxy = FakeProxy()
+    plugin.sender = FakeSender()
+    (chain,) = [result async for result in plugin.pixiv_random(Event(umo), "2")]
+    (card,) = chain
+    assert isinstance(card, Nodes)
+    header, artwork = card.nodes
+    assert len(header.content) == 1 and isinstance(header.content[0], Plain)
+    assert header.content[0].text == f"Pixiv 随机推荐 · {label}"
+    assert artwork.name == "PixivBot"
+    first_image, first_detail, second_image, second_detail = artwork.content
+    for picture in (first_image, second_image):
+        assert isinstance(picture, Image)
+        assert picture.file == "base64://aW1hZ2U="
+    assert isinstance(first_detail, Plain) and "作品 ID：100" in first_detail.text
+    assert isinstance(second_detail, Plain) and "作品 ID：101" in second_detail.text
+    assert not plugin.sender.batch_calls
 
 
 @pytest.mark.anyio
 async def test_phelp_lists_all_commands_formats_and_active_custom_names():
-    plugin = PixivLookupPlugin(object(), {"artist_max_results": 15})
+    plugin = PixivLookupPlugin(
+        object(),
+        {"artist_max_results": 15, "random_query": {"random_max_results": 3}},
+    )
     plugin._active_commands.update(
         {
+            "random": "random",
             "artwork": "pixiv",
             "artist": "artist",
             "tag": "tag",
@@ -680,6 +770,7 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert len(results) == 1
     help_text = results[0]
     assert f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助" in help_text
+    assert "/random [数量]（范围 1-3，省略时随机发送 1 张）" in help_text
     assert "/pixiv <作品ID> [图片页码]" in help_text
     assert "/artist <画师ID> [数量或排名] [1|0]" in help_text
     assert "当前上限为 15" in help_text
@@ -688,6 +779,22 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert '/tag "black hair"' in help_text
     assert "/phelp" in help_text
     assert "/pixiv <作品ID> <图片页码>" in help_text
+
+
+@pytest.mark.anyio
+async def test_random_rejects_count_above_configured_limit_before_fetching():
+    plugin = PixivLookupPlugin(
+        object(),
+        {"pixiv_refresh_token": "test-token", "random_query": {"random_max_results": 3}},
+    )
+    plugin.provider = object()
+    plugin.image_proxy = FakeProxy()
+    event = FakeEvent()
+
+    results = [item async for item in plugin.pixiv_random(event, "4")]
+
+    assert event.stopped
+    assert results == ["随机取图数量范围为 1-3。"]
 
 
 @pytest.mark.anyio
@@ -719,7 +826,7 @@ async def test_r18_default_block_and_enabled_120_second_recall():
     plugin.recall_manager = FakeRecall()
     sent = [item async for item in plugin.pixiv_lookup(event, "123 2")]
     assert sent == []
-    assert plugin.sender.calls == [("Pixiv 123：第 2/2 幅", True)]
+    assert plugin.sender.calls == [("", True)]
     assert plugin.recall_manager.calls[0][1:] == ("88", "42", 120)
 
 
@@ -827,8 +934,8 @@ async def test_artist_pick_r18g_uses_independent_switch_and_recalls_batch():
     assert proxy.calls == [(1, "large")]
     header, items, as_forward = plugin.sender.batch_calls[0]
     assert "敏感作品" in header and as_forward is True
-    assert "第 2 个最新作品" in items[0].page_text
-    assert "第 1/2 幅" in items[0].page_text
+    assert "实际搜索：画师 ID 42" in items[0].info_text
+    assert "作品 ID：202" in items[0].info_text
     assert plugin.recall_manager.calls[0][1:] == ("91", "42", 120)
 
 
@@ -883,7 +990,7 @@ async def test_artist_pick_position_is_not_limited_by_latest_maximum():
 
     assert results == []
     assert provider.artist_calls == [(42, 1, 13)]
-    assert "第 13 个最新作品" in plugin.sender.batch_calls[0][1][0].page_text
+    assert "作品 ID：313" in plugin.sender.batch_calls[0][1][0].info_text
 
 
 @pytest.mark.anyio
@@ -970,7 +1077,7 @@ async def test_tag_lookup_randomly_selects_one_entry_allowed_by_session_policy(m
     (header, items, _), = plugin.sender.batch_calls
     assert "模式：随机抽取" in header
     assert len(items) == 1
-    assert "Pixiv 702" in items[0].page_text
+    assert "作品 ID：702" in items[0].info_text
 
 
 @pytest.mark.anyio

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import sys
 import tempfile
@@ -67,6 +68,33 @@ except ImportError:
     class GreedyStr(str):
         pass
 
+    components = types.ModuleType("astrbot.api.message_components")
+
+    class Plain:
+        def __init__(self, text):
+            self.text = text
+
+    class Image:
+        @classmethod
+        def fromBytes(cls, data):
+            image = cls()
+            image.file = "base64://" + base64.b64encode(data).decode("ascii")
+            return image
+
+    class Node:
+        def __init__(self, *, name, content):
+            self.name = name
+            self.content = content
+
+    class Nodes:
+        def __init__(self, *, nodes):
+            self.nodes = nodes
+
+    components.Plain = Plain
+    components.Image = Image
+    components.Node = Node
+    components.Nodes = Nodes
+    sys.modules[components.__name__] = components
     api.AstrBotConfig = DummyConfig
     api.logger = logging.getLogger("astrbot-test")
     event.AstrMessageEvent = DummyEvent

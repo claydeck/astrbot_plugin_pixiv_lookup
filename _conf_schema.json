@@ -43,7 +43,7 @@
         "description": "使用合并转发发送",
         "type": "bool",
         "default": true,
-        "hint": "开启时作品信息和图片组成 QQ 合并聊天记录；关闭时作为普通消息发送。"
+        "hint": "开启后使用 QQ 合并聊天记录，随机推荐的多张图片与详情放在同一个作品节点中。关闭后使用普通消息发送。"
       },
       "image_proxy_enabled": {
         "description": "启用图片反代",
@@ -127,6 +127,30 @@
       }
     }
   },
+  "random_query": {
+    "description": "/p 随机推荐",
+    "type": "object",
+    "hint": "配置随机推荐命令和单次请求数量上限。作品分级和屏蔽词按当前 UMO 策略执行。",
+    "items": {
+      "random_command_name": {
+        "description": "随机推荐命令",
+        "type": "string",
+        "default": "p",
+        "hint": "可填写 p 或 /p，不能使用固定命令 phelp，也不能与其他查询命令同名。"
+      },
+      "random_max_results": {
+        "description": "随机推荐单次请求上限",
+        "type": "int",
+        "default": 10,
+        "slider": {
+          "min": 1,
+          "max": 10,
+          "step": 1
+        },
+        "hint": "可设置 1–10。超过上限时会提示允许的范围，省略数量时请求 1 张。"
+      }
+    }
+  },
   "artwork_query": {
     "description": "/pi 作品 ID 查询",
     "type": "object",
@@ -136,7 +160,7 @@
         "description": "作品 ID 查询命令",
         "type": "string",
         "default": "pi",
-        "hint": "可填写 pi 或 /pi，不允许空格和额外斜杠，也不能使用固定命令 p 或 phelp。保存后 AstrBot 会热重载插件并注册新命令。"
+        "hint": "可填写 pi 或 /pi，不允许空格和额外斜杠，也不能使用固定命令 phelp 或与其他查询命令同名。保存后 AstrBot 会热重载插件并注册新命令。"
       }
     }
   },
@@ -149,7 +173,7 @@
         "description": "画师查询命令",
         "type": "string",
         "default": "pa",
-        "hint": "可填写 pa 或 /pa，不能使用固定命令 p、phelp，也不能与其他查询命令同名。"
+        "hint": "可填写 pa 或 /pa，不能使用固定命令 phelp，也不能与其他查询命令同名。"
       },
       "artist_max_results": {
         "description": "画师查询单次返回上限",
@@ -173,7 +197,7 @@
         "description": "标签查询命令",
         "type": "string",
         "default": "pt",
-        "hint": "可填写 pt 或 /pt，不能使用固定命令 p、phelp，也不能与其他查询命令同名。"
+        "hint": "可填写 pt 或 /pt，不能使用固定命令 phelp，也不能与其他查询命令同名。"
       },
       "tag_search_target": {
         "description": "标签搜索范围",

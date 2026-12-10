@@ -10,6 +10,7 @@ from collections.abc import Mapping, MutableMapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -28,7 +29,7 @@ from .exceptions import (
 )
 from .formatting import format_artwork_info
 from .image_proxy import PixivImageProxy
-from .messaging import OneBotMessageSender
+from .messaging import OneBotMessageSender, random_forward_card
 from .models import ArtistProfile, ArtworkMessageItem, Rating
 from .online_tag_aliases import UPDATE_INTERVAL_SECONDS, OnlineTagAliasProvider
 from .policy import R18ContentPolicy
@@ -39,14 +40,17 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.8"
+PLUGIN_VERSION = "v1.2.9"
+DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
 DEFAULT_HELP_COMMAND = "phelp"
-RESERVED_COMMANDS = frozenset({DEFAULT_HELP_COMMAND, "p"})
+RESERVED_COMMANDS = frozenset({DEFAULT_HELP_COMMAND})
+MAX_RANDOM_RESULTS = 10
 DEFAULT_ARTIST_MAX_RESULTS = 10
 MAX_ARTIST_MAX_RESULTS = 20
+TEMP_RANDOM_COMMAND = "pixiv_lookup_internal_p_12"
 TEMP_ARTWORK_COMMAND = "pixiv_lookup_internal_pi_12"
 TEMP_ARTIST_COMMAND = "pixiv_lookup_internal_pa_12"
 TEMP_TAG_COMMAND = "pixiv_lookup_internal_pt_12"
@@ -133,6 +137,7 @@ CONFIG_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "pixiv_refresh_token",
         "pixiv_api_proxy",
     ),
+    "random_query": ("random_command_name", "random_max_results"),
     "artwork_query": ("command_name",),
     "artist_query": (
         "artist_command_name",
@@ -166,17 +171,21 @@ def normalize_command_name(raw: object) -> str:
     return value
 
 
-def parse_random_count(raw: str) -> int:
-    """解析 `/p [数量]`，单次最多随机发送 10 张。"""
+def parse_random_count(
+    raw: str,
+    limit: int = MAX_RANDOM_RESULTS,
+    command: str = DEFAULT_RANDOM_COMMAND,
+) -> int:
+    """解析随机推荐命令的可选数量。"""
 
     args = raw.split()
     if not args:
         return 1
-    if len(args) != 1 or not args[0].isdigit():
-        raise ValueError("用法：/p [数量]，数量范围为 1-10。")
+    if len(args) != 1 or not args[0].isdecimal() or len(args[0]) > 20:
+        raise ValueError(f"用法：/{command} [数量]，数量范围为 1-{limit}。")
     count = int(args[0])
-    if not 1 <= count <= 10:
-        raise ValueError("随机取图数量范围为 1-10。")
+    if not 1 <= count <= limit:
+        raise ValueError(f"随机取图数量范围为 1-{limit}。")
     return count
 
 
@@ -295,6 +304,7 @@ class PixivLookupPlugin(Star):
         self.recall_manager: RecallManager | None = None
         self._command_records: set[str] = set()
         self._active_commands = {
+            "random": DEFAULT_RANDOM_COMMAND,
             "artwork": DEFAULT_COMMAND,
             "artist": DEFAULT_ARTIST_COMMAND,
             "tag": DEFAULT_TAG_COMMAND,
@@ -452,7 +462,7 @@ class PixivLookupPlugin(Star):
             return default
 
     async def _park_command(self, handler, temporary_command: str) -> None:
-        """先移开原生命令，允许用户安全地交换三个查询命令名称。"""
+        """先移开原生命令，允许用户安全地交换查询命令名称。"""
 
         handler_name = self._handler_full_name(handler)
         try:
@@ -471,14 +481,17 @@ class PixivLookupPlugin(Star):
                 )
 
     async def _configure_commands(self) -> None:
+        random_command = self._configured_command("random_command_name", DEFAULT_RANDOM_COMMAND)
         artwork_command = self._configured_command("command_name", DEFAULT_COMMAND)
         artist_command = self._configured_command(
             "artist_command_name",
             DEFAULT_ARTIST_COMMAND,
         )
         tag_command = self._configured_command("tag_command_name", DEFAULT_TAG_COMMAND)
-        configured = [artwork_command, artist_command, tag_command]
-        defaults = [DEFAULT_COMMAND, DEFAULT_ARTIST_COMMAND, DEFAULT_TAG_COMMAND]
+        configured = [random_command, artwork_command, artist_command, tag_command]
+        defaults = [
+            DEFAULT_RANDOM_COMMAND, DEFAULT_COMMAND, DEFAULT_ARTIST_COMMAND, DEFAULT_TAG_COMMAND,
+        ]
         reserved_commands = {item.casefold() for item in RESERVED_COMMANDS}
         for index, command in enumerate(configured):
             if command.casefold() not in reserved_commands:
@@ -494,19 +507,19 @@ class PixivLookupPlugin(Star):
                     fallback=defaults[index],
                 )
             configured[index] = defaults[index]
-        artwork_command, artist_command, tag_command = configured
         if len({item.casefold() for item in configured}) != len(configured):
             logger.error(
-                "[PixivLookup] 作品、画师和标签查询命令不能同名，已恢复 /pi、/pa、/pt"
+                "[PixivLookup] 随机推荐、作品、画师和标签查询命令不能同名，"
+                "已恢复 /p、/pi、/pa、/pt"
             )
             if self.file_logs:
                 self.file_logs.warning(
                     "command_group_conflict",
                     commands=tuple(configured),
                 )
-            artwork_command = DEFAULT_COMMAND
-            artist_command = DEFAULT_ARTIST_COMMAND
-            tag_command = DEFAULT_TAG_COMMAND
+            configured = defaults
+        random_command, artwork_command, artist_command, tag_command = configured
+        await self._park_command(PixivLookupPlugin.pixiv_random, TEMP_RANDOM_COMMAND)
         await self._park_command(
             PixivLookupPlugin.pixiv_lookup,
             TEMP_ARTWORK_COMMAND,
@@ -518,6 +531,11 @@ class PixivLookupPlugin(Star):
         await self._park_command(
             PixivLookupPlugin.tag_lookup,
             TEMP_TAG_COMMAND,
+        )
+        self._active_commands["random"] = await self._register_command(
+            PixivLookupPlugin.pixiv_random,
+            random_command,
+            DEFAULT_RANDOM_COMMAND,
         )
         self._active_commands["artwork"] = await self._register_command(
             PixivLookupPlugin.pixiv_lookup,
@@ -749,9 +767,30 @@ class PixivLookupPlugin(Star):
         for message_id in message_ids:
             self.recall_manager.schedule(event.bot, message_id, self_id, delay)
 
+    @staticmethod
+    def _native_forward_result(
+        event: AstrMessageEvent,
+        header: str,
+        items: list[ArtworkMessageItem],
+    ) -> Any:
+        """提交标题节点和一个包含全部图片及详情的作品节点。"""
+
+        card = random_forward_card(header, items)
+        logger.info(
+            f"[PixivLookup] 提交 AstrBot 原生转发卡片 route=astrbot_nodes "
+            f"image_count={len(items)} node_count={len(card.nodes)} "
+            f"artwork_content_count={len(card.nodes[1].content)}"
+        )
+        return event.chain_result([card])
+
+    def _random_max_results(self) -> int:
+        return self._cfg_int("random_max_results", MAX_RANDOM_RESULTS, 1, MAX_RANDOM_RESULTS)
+
     def _help_text(self) -> str:
         """生成面向普通用户的完整命令说明，并展示当前实际命令名。"""
 
+        random_command = f"/{self._active_commands['random']}"
+        random_limit = self._random_max_results()
         artwork = f"/{self._active_commands['artwork']}"
         artist = f"/{self._active_commands['artist']}"
         tag = f"/{self._active_commands['tag']}"
@@ -765,8 +804,9 @@ class PixivLookupPlugin(Star):
         return (
             f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助\n\n"
             f"1. 随机推荐\n"
-            f"格式：/p [数量]（范围 1-10，省略时随机发送 1 张）\n"
-            f"说明：从 Pixiv 推荐作品中随机挑选；分级规则、发送方式和敏感消息撤回沿用插件配置。\n\n"
+            f"格式：{random_command} [数量]（范围 1-{random_limit}，省略时随机发送 1 张）\n"
+            f"说明：从 Pixiv 推荐作品中随机挑选，按当前 UMO 策略筛选分级和屏蔽词，"
+            f"并处理敏感消息撤回。\n\n"
             f"2. 作品 ID 查询\n"
             f"格式：{artwork} <作品ID> [图片页码]\n"
             f"说明：图片页码从 1 开始，省略时返回第 1 幅。\n"
@@ -816,7 +856,11 @@ class PixivLookupPlugin(Star):
         event.stop_event()
         raw_query = "" if query is GreedyStr else str(query or "")
         try:
-            count = parse_random_count(raw_query)
+            count = parse_random_count(
+                raw_query,
+                self._random_max_results(),
+                self._active_commands["random"],
+            )
         except ValueError as exc:
             yield event.plain_result(str(exc))
             return
@@ -849,6 +893,7 @@ class PixivLookupPlugin(Star):
             return
 
         random.shuffle(candidates)
+        session_policy = self._session_policy(event)
         safe_items: list[ArtworkMessageItem] = []
         sensitive_items: list[ArtworkMessageItem] = []
         blocked = 0
@@ -857,7 +902,7 @@ class PixivLookupPlugin(Star):
         for artwork in candidates:
             if artwork.artwork_type.casefold() == "manga":
                 continue
-            if self._rejection_reason(artwork, event):
+            if session_policy.rejection_reason(artwork):
                 blocked += 1
                 continue
             try:
@@ -877,11 +922,8 @@ class PixivLookupPlugin(Star):
                 continue
 
             item = ArtworkMessageItem(
-                info_text=format_artwork_info(artwork, 1, image.quality),
-                page_text=(
-                    f"Pixiv 随机推荐：作品 {artwork.illust_id}，"
-                    f"第 1/{artwork.page_count} 幅"
-                ),
+                info_text=format_artwork_info(artwork, "随机推荐", image),
+                page_text="",
                 image=image,
             )
             if artwork.rating in {Rating.R18, Rating.R18G}:
@@ -892,20 +934,35 @@ class PixivLookupPlugin(Star):
                 break
 
         sent = 0
+        framework_items = 0
         problems: list[str] = []
         as_forward = self._cfg_bool("send_as_forward", True)
+        safe_label = (
+            "随机作品"
+            if session_policy.r18_enabled or session_policy.r18g_enabled
+            else "全年龄随机作品"
+        )
         for label, items, sensitive in (
-            ("全年龄随机作品", safe_items, False),
+            (safe_label, safe_items, False),
             ("敏感随机作品", sensitive_items, True),
         ):
             if not items:
                 continue
+            header = f"Pixiv 随机推荐 · {label}"
+            if (
+                as_forward and count > 1 and event.get_platform_name() == "aiocqhttp"
+                and not (sensitive and session_policy.recall_enabled)
+            ):
+                yield self._native_forward_result(event, header, items)
+                framework_items += len(items)
+                continue
             try:
                 message_ids = await self.sender.send_artworks(
                     event,
-                    f"Pixiv 随机推荐 · {label}",
+                    header,
                     items,
                     as_forward=as_forward,
+                    pack_forward_images=count > 1,
                 )
                 sent += len(items)
             except BatchMessageSendError as exc:
@@ -937,7 +994,11 @@ class PixivLookupPlugin(Star):
             metadata_failed = max(0, count - len(safe_items) - len(sensitive_items))
             if metadata_failed:
                 skipped.append("推荐列表中可发送作品不足")
+        if framework_items == count and not skipped and not problems:
+            return
         summary = f"随机推荐请求 {count} 张，已确认发送 {sent} 张。"
+        if framework_items:
+            summary += f" 已交给 AstrBot 合并转发 {framework_items} 张。"
         if skipped:
             summary += " " + "；".join(skipped) + "。"
         if problems:
@@ -988,8 +1049,8 @@ class PixivLookupPlugin(Star):
                 artwork.pages[page_index - 1],
                 preferred_quality,
             )
-            info_text = format_artwork_info(artwork, page_index, image.quality)
-            page_text = f"Pixiv {artwork.illust_id}：第 {page_index}/{artwork.page_count} 幅"
+            info_text = format_artwork_info(artwork, f"作品 ID {illust_id}", image)
+            page_text = ""
             message_id = await self.sender.send_artwork(
                 event,
                 info_text,
@@ -1192,14 +1253,9 @@ class PixivLookupPlugin(Star):
                         )
                     continue
 
-                page_text = (
-                    f"画师作品排名：第 {entry.position} 个最新作品；"
-                    f"Pixiv {artwork.illust_id}：第 1/{artwork.page_count} 幅"
-                )
-                if artwork.page_count > 1:
-                    page_text += f"；其他页可使用 /pi {artwork.illust_id} <页码> 查询"
+                page_text = ""
                 item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, 1, image.quality),
+                    info_text=format_artwork_info(artwork, f"画师 ID {artist_id}", image),
                     page_text=page_text,
                     image=image,
                 )
@@ -1496,7 +1552,7 @@ class PixivLookupPlugin(Star):
             if tag_query.mode == "random" and eligible:
                 eligible = random.sample(eligible, 1)
 
-            for entry, artwork in eligible:
+            for _entry, artwork in eligible:
                 try:
                     # 标签搜索的最后一个数字是搜索结果页，多图作品固定发送首图。
                     image = await self.image_proxy.fetch(artwork.pages[0], preferred_quality)
@@ -1504,14 +1560,9 @@ class PixivLookupPlugin(Star):
                     download_failed.append(str(artwork.illust_id))
                     continue
 
-                page_text = (
-                    f"标签搜索结果：第 {entry.position} 项（搜索页 {tag_query.page}）；"
-                    f"Pixiv {artwork.illust_id}：第 1/{artwork.page_count} 幅"
-                )
-                if artwork.page_count > 1:
-                    page_text += f"；其他页可使用 /pi {artwork.illust_id} <页码> 查询"
+                page_text = ""
                 item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, 1, image.quality),
+                    info_text=format_artwork_info(artwork, used_word, image),
                     page_text=page_text,
                     image=image,
                 )

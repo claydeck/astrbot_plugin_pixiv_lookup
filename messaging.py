@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from astrbot.api import logger
+from astrbot.api.message_components import Image, Node, Nodes, Plain
 
 from .exceptions import BatchMessageSendError, MessageSendError, MetadataError
 from .image_proxy import rewrite_image_url
@@ -35,8 +36,29 @@ def _image_segment(image: DownloadedImage, *, inline: bool = False) -> dict[str,
     return {"type": "image", "data": {"file": file}}
 
 
+def random_forward_card(header: str, items: list[ArtworkMessageItem]) -> Nodes:
+    """构造标题节点和单个作品节点，后者按顺序收纳所有图片及详情。"""
+
+    content: list[Image | Plain] = []
+    for item in items:
+        content.extend(
+            [
+                Image.fromBytes(item.image.data),
+                Plain(_join_detail(item.info_text, item.page_text)),
+            ],
+        )
+    return Nodes(nodes=[
+        Node(name="PixivBot", content=[Plain(header)]),
+        Node(name="PixivBot", content=content),
+    ])
+
+
 def _text_segment(text: str) -> dict[str, Any]:
     return {"type": "text", "data": {"text": text}}
+
+
+def _join_detail(info_text: str, page_text: str) -> str:
+    return "\n".join(part for part in (info_text, page_text) if part)
 
 
 def extract_message_id(response: object) -> str | None:
@@ -81,13 +103,13 @@ class OneBotMessageSender:
     def __init__(self, nickname: str = "Pixiv 查询") -> None:
         self.nickname = nickname
 
-    def _forward_node(self, self_id: str, text: str, image: DownloadedImage) -> dict[str, Any]:
+    def _forward_node(self, self_id: str, content: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "type": "node",
             "data": {
                 "user_id": self_id,
                 "nickname": self.nickname,
-                "content": [_text_segment(text), _image_segment(image, inline=True)],
+                "content": content,
             },
         }
 
@@ -122,7 +144,11 @@ class OneBotMessageSender:
         try:
             if as_forward:
                 self_id = str(event.get_self_id() or "0")
-                messages = [self._forward_node(self_id, info_text + "\n" + page_text, image)]
+                content = [
+                    _text_segment(_join_detail(info_text, page_text)),
+                    _image_segment(image, inline=True),
+                ]
+                messages = [self._forward_node(self_id, content)]
                 action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
                 target_key = "group_id" if is_group else "user_id"
                 payload = {target_key: int(target_id), "messages": messages, **routing}
@@ -132,7 +158,7 @@ class OneBotMessageSender:
                 payload = {
                     target_key: int(target_id),
                     "message": [
-                        _text_segment(info_text + "\n" + page_text),
+                        _text_segment(_join_detail(info_text, page_text)),
                         _image_segment(image),
                     ],
                     **routing,
@@ -153,6 +179,7 @@ class OneBotMessageSender:
         items: list[ArtworkMessageItem],
         *,
         as_forward: bool,
+        pack_forward_images: bool = False,
     ) -> tuple[str, ...]:
         """发送一张转发卡片，或按体积拆分可以独立撤回的普通消息。"""
 
@@ -169,7 +196,7 @@ class OneBotMessageSender:
                 image_count=len(items),
                 diagnostics={"send_id": uuid4().hex[:12], "stage": "routing"},
             ) from exc
-        # 合并转发一次提交一张卡片；卡片内每个作品对应一个 node。
+        # 合并转发一次提交一张卡片。
         chunks = [items] if as_forward else split_artwork_items(items, MAX_BATCH_MESSAGE_BYTES)
         message_ids: list[str] = []
         for chunk_index, chunk in enumerate(chunks, 1):
@@ -192,12 +219,26 @@ class OneBotMessageSender:
             try:
                 if as_forward:
                     self_id = str(event.get_self_id() or "0")
-                    messages = []
-                    for index, item in enumerate(chunk):
-                        text = item.info_text + "\n" + item.page_text
-                        if index == 0 and chunk_header:
-                            text = chunk_header + "\n" + text
-                        messages.append(self._forward_node(self_id, text, item.image))
+                    if pack_forward_images:
+                        artwork_content = []
+                        for item in chunk:
+                            artwork_content.extend([
+                                _image_segment(item.image, inline=True),
+                                _text_segment(_join_detail(item.info_text, item.page_text)),
+                            ])
+                        messages = [
+                            self._forward_node(self_id, [_text_segment(chunk_header)]),
+                            self._forward_node(self_id, artwork_content),
+                        ]
+                    else:
+                        messages = []
+                        for index, item in enumerate(chunk):
+                            text = _join_detail(item.info_text, item.page_text)
+                            if index == 0 and chunk_header:
+                                text = chunk_header + "\n" + text
+                            messages.append(self._forward_node(self_id, [
+                                _text_segment(text), _image_segment(item.image, inline=True),
+                            ]))
                     payload = {target_key: int(target_id), "messages": messages, **routing}
                     segments = [segment for node in messages for segment in node["data"]["content"]]
                     diagnostics["node_count"] = len(messages)
@@ -207,7 +248,9 @@ class OneBotMessageSender:
                     for item in chunk:
                         message.extend(
                             [
-                                _text_segment("\n\n" + item.info_text + "\n" + item.page_text),
+                                _text_segment(
+                                    "\n\n" + _join_detail(item.info_text, item.page_text),
+                                ),
                                 _image_segment(item.image),
                             ],
                         )
