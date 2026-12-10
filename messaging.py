@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from typing import Any
 
 from .exceptions import BatchMessageSendError, MessageSendError, MetadataError
@@ -12,11 +13,11 @@ from .models import ArtworkMessageItem, DownloadedImage
 MAX_BATCH_MESSAGE_BYTES = 50 * 1024 * 1024
 
 
-def _image_segment(image: DownloadedImage) -> dict[str, Any]:
-    """使用已校验的 HTTPS 图片地址，让 OneBot 客户端容器自行下载。"""
+def _image_segment(image: DownloadedImage, *, inline: bool = False) -> dict[str, Any]:
+    """合并转发使用已下载的图片字节，普通消息可引用已校验的 URL。"""
 
     file = ""
-    if image.source_url:
+    if not inline and image.source_url:
         try:
             validated_url = rewrite_image_url(image.source_url, image.proxy_host)
         except MetadataError:
@@ -77,6 +78,16 @@ class OneBotMessageSender:
     def __init__(self, nickname: str = "Pixiv 查询") -> None:
         self.nickname = nickname
 
+    def _forward_node(self, self_id: str, text: str, image: DownloadedImage) -> dict[str, Any]:
+        return {
+            "type": "node",
+            "data": {
+                "user_id": self_id,
+                "nickname": self.nickname,
+                "content": [_text_segment(text), _image_segment(image, inline=True)],
+            },
+        }
+
     @staticmethod
     def _routing(event: Any) -> tuple[bool, str, dict[str, object]]:
         platform_name = str(event.get_platform_name()).casefold()
@@ -107,20 +118,8 @@ class OneBotMessageSender:
         is_group, target_id, routing = self._routing(event)
         try:
             if as_forward:
-                uin = str(event.get_self_id() or "0")
-                messages = [
-                    {
-                        "type": "node",
-                        "data": {
-                            "name": self.nickname,
-                            "uin": uin,
-                            "content": [
-                                _text_segment(info_text + "\n" + page_text),
-                                _image_segment(image),
-                            ],
-                        },
-                    },
-                ]
+                self_id = str(event.get_self_id() or "0")
+                messages = [self._forward_node(self_id, info_text + "\n" + page_text, image)]
                 action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
                 target_key = "group_id" if is_group else "user_id"
                 payload = {target_key: int(target_id), "messages": messages, **routing}
@@ -152,7 +151,7 @@ class OneBotMessageSender:
         *,
         as_forward: bool,
     ) -> tuple[str, ...]:
-        """发送一组作品；超出安全体积时自动拆成多个可独立撤回的批次。"""
+        """发送一张转发卡片，或按体积拆分可以独立撤回的普通消息。"""
 
         if not items:
             return ()
@@ -167,33 +166,19 @@ class OneBotMessageSender:
             chunk_header = header_text
             if len(chunks) > 1:
                 chunk_header += f"\n发送批次：{chunk_index}/{len(chunks)}"
+            started = time.monotonic()
+            target_key = "group_id" if is_group else "user_id"
+            action = "send_group" if is_group else "send_private"
+            action += "_forward_msg" if as_forward else "_msg"
             try:
                 if as_forward:
-                    uin = str(event.get_self_id() or "0")
+                    self_id = str(event.get_self_id() or "0")
                     messages = []
                     for index, item in enumerate(chunk):
                         text = item.info_text + "\n" + item.page_text
                         if index == 0 and chunk_header:
                             text = chunk_header + "\n" + text
-                        messages.append(
-                            {
-                                "type": "node",
-                                "data": {
-                                    "name": self.nickname,
-                                    "uin": uin,
-                                    "content": [
-                                        _text_segment(text),
-                                        _image_segment(item.image),
-                                    ],
-                                },
-                            },
-                        )
-                    action = (
-                        "send_group_forward_msg"
-                        if is_group
-                        else "send_private_forward_msg"
-                    )
-                    target_key = "group_id" if is_group else "user_id"
+                        messages.append(self._forward_node(self_id, text, item.image))
                     payload = {target_key: int(target_id), "messages": messages, **routing}
                 else:
                     message = [_text_segment(chunk_header)]
@@ -204,14 +189,15 @@ class OneBotMessageSender:
                                 _image_segment(item.image),
                             ],
                         )
-                    action = "send_group_msg" if is_group else "send_private_msg"
-                    target_key = "group_id" if is_group else "user_id"
                     payload = {target_key: int(target_id), "message": message, **routing}
                 response = await bot.call_action(action, **payload)
             except Exception as exc:
                 raise BatchMessageSendError(
                     "OneBot 批量发送图片失败",
                     tuple(message_ids),
+                    action=action,
+                    image_count=len(chunk),
+                    duration_ms=int((time.monotonic() - started) * 1000),
                 ) from exc
 
             message_id = extract_message_id(response)
@@ -219,6 +205,9 @@ class OneBotMessageSender:
                 raise BatchMessageSendError(
                     "OneBot 未返回 message_id，无法保证撤回",
                     tuple(message_ids),
+                    action=action,
+                    image_count=len(chunk),
+                    duration_ms=int((time.monotonic() - started) * 1000),
                 )
             message_ids.append(message_id)
         return tuple(message_ids)

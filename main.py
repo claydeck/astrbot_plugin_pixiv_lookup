@@ -39,7 +39,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.7"
+PLUGIN_VERSION = "v1.2.8"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
 DEFAULT_TAG_COMMAND = "pt"
@@ -61,6 +61,7 @@ def _safe_send_error_text(value: object) -> str:
     text = " ".join(value[:2048].split())
     text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[url]", text)
     text = re.sub(r"(?i)file://[^\s\"'<>]+", "[path]", text)
+    text = re.sub(r"(?i)base64://[^\s\"'<>]+", "[image]", text)
     text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\s\"'<>]+", "[path]", text)
     text = re.sub(
         r"(?i)((?:token|secret|password|authorization|api[_-]?key)[\"']?\s*[=:]\s*)"
@@ -98,9 +99,8 @@ def _send_failure_kind(error: BaseException) -> str:
     error_text = " ".join(
         str(details[key]) for key in ("message", "wording") if details[key]
     ).lower()
-    if isinstance(error, TimeoutError) or any(
-        marker in error_text for marker in ("timeout", "timed out", "超时")
-    ):
+    timeout_markers = ("timeout", "timed out", "超时", "no reply from qq within ")
+    if isinstance(error, TimeoutError) or any(marker in error_text for marker in timeout_markers):
         return "timeout"
     if details["status"] == "failed" or details["retcode"] not in (None, 0):
         return "adapter_rejected"
@@ -667,6 +667,16 @@ class PixivLookupPlugin(Star):
             for key, value in details.items()
             if value is not None and value != ""
         )
+        if exc.action:
+            details.update(
+                action=exc.action,
+                image_count=exc.image_count,
+                duration_ms=exc.duration_ms,
+            )
+            detail_text += (
+                f" action={exc.action} image_count={exc.image_count} "
+                f"duration_ms={exc.duration_ms}"
+            )
         logger.warning(
             "[PixivLookup] 批量图片发送异常: "
             f"query_type={query_type} content_type={content_type} "

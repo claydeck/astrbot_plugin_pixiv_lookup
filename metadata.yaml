@@ -2,7 +2,7 @@ name: astrbot_plugin_pixiv_lookup_claydeck
 display_name: Pixiv 查询（Claydeck 版）
 short_desc: 通过 Pixiv 作品 ID、画师 ID 或标签查询作品，支持图片反代和直连
 desc: 支持标签搜索、画师最新插画、多图首图、四档图片尺寸、UMO 分组 R18/R18G 与撤回策略、屏蔽词、QQ 合并转发。
-version: v1.2.7
+version: v1.2.8
 author: claydeck
 repo: https://github.com/claydeck/astrbot_plugin_pixiv_lookup
 astrbot_version: ">=4.26.7"

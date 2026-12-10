@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -18,6 +19,7 @@ DICTIONARY_URL = "https://raw.githubusercontent.com/ffdkj/Pixiv_Tag-Chinese-Engl
 UPDATE_INTERVAL_SECONDS = 24 * 60 * 60
 MAX_DATABASE_BYTES = 32 * 1024 * 1024
 FUZZY_MATCH_THRESHOLD = 0.72
+ALIAS_QUALIFIER = re.compile(r"\s*\([^()]+\)$")
 
 def _normalize(value: object) -> str:
     return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
@@ -84,9 +86,12 @@ class OnlineTagAliasProvider:
             current = matches.get(name)
             if current is None or score > current[4]:
                 matches[name] = (name, chinese, english, posts, score)
+        if not matches:
+            return []
+        best_score = max(item[4] for item in matches.values())
         return sorted(
-            matches.values(),
-            key=lambda item: (-item[3], -item[4], item[0].casefold()),
+            (item for item in matches.values() if item[4] == best_score),
+            key=lambda item: (-item[3], item[0].casefold()),
         )
 
     def _load_cache(self) -> None:
@@ -156,12 +161,14 @@ class OnlineTagAliasProvider:
 def _fuzzy_match_score(query: str, alias: str) -> float:
     if not query or not alias:
         return 0.0
-    if query == alias:
+    # 词典会用括号补充作品名等说明，例如“妄想天使（绝区零）”。
+    if query == alias or (alias.endswith(")") and query == ALIAS_QUALIFIER.sub("", alias)):
         return 1.0
+    if alias in query:
+        # 通用短标签不能吞掉查询中的限定词。
+        return 0.0
     if query in alias:
         return 0.92 + 0.08 * len(query) / len(alias)
-    if alias in query:
-        return 0.82 + 0.08 * len(alias) / len(query)
     if min(len(query), len(alias)) < 3:
         return 0.0
     return SequenceMatcher(None, query, alias).ratio()

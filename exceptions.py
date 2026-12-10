@@ -47,6 +47,17 @@ class BatchMessageSendError(MessageSendError):
     ``message_ids`` 用于让调用方继续为已经发出的敏感批次安排撤回。
     """
 
-    def __init__(self, message: str, message_ids: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        message_ids: tuple[str, ...] = (),
+        *,
+        action: str = "",
+        image_count: int = 0,
+        duration_ms: int = 0,
+    ) -> None:
         super().__init__(message)
         self.message_ids = message_ids
+        self.action = action
+        self.image_count = image_count
+        self.duration_ms = duration_ms

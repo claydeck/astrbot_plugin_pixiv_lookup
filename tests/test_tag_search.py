@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.tag_search import (
     BuiltinTagAliasProvider,
@@ -108,8 +110,6 @@ def test_invalid_tag_queries_are_rejected(raw):
 
 
 def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path):
-    import sqlite3
-
     from astrbot_plugin_pixiv_lookup_claydeck.online_tag_aliases import (
         AmbiguousTagAliasError,
         OnlineTagAliasProvider,
@@ -136,6 +136,36 @@ def test_online_tag_dictionary_loads_translations_and_reports_ambiguity(tmp_path
     assert "黒髪" in str(error.value)
     assert "別のタグ" in str(error.value)
     assert not provider.update_due()
+
+
+def test_tag_search_prefers_full_alias_meaning_over_globally_popular_matches(tmp_path):
+    from astrbot_plugin_pixiv_lookup_claydeck.online_tag_aliases import OnlineTagAliasProvider
+
+    cache = tmp_path / "tag.sqlite"
+    with sqlite3.connect(cache) as connection:
+        connection.execute(
+            "CREATE TABLE pixiv_tags (name TEXT, cn_name TEXT, en_name TEXT, posts INTEGER)"
+        )
+        connection.executemany(
+            "INSERT INTO pixiv_tags VALUES (?, ?, ?, ?)",
+            [
+                ("天使", "天使", "Angel", 134753),
+                ("妄想エンジェル", "妄想天使（绝区零）", "Angels of Delusion", 4629),
+                ("AngelsofDelusion", "妄想天使", "AngelsofDelusion", 273),
+                ("more-angels", "妄想天使同人", "", 250000),
+                ("R-18", "R-18", "R-18", 500),
+                ("18R", "R-18", "R-18", 1000),
+            ],
+        )
+
+    provider = OnlineTagAliasProvider(cache)
+    query = parse_tag_command_args("妄想天使", alias_provider=provider)
+    assert query.search_word == "妄想エンジェル"
+    assert provider.translate("妄想天使（绝区零）") == "妄想エンジェル"
+    assert provider.translate("AngelsofDelusion") == "AngelsofDelusion"
+    assert provider.translate("R-18") == "R-18"
+    assert provider.translate("悲伤天使") == "悲伤天使"
+    assert provider.translate("Angels of Deluson") == "妄想エンジェル"
 
 
 def test_online_tag_dictionary_keeps_builtin_fallback_without_cache(tmp_path):

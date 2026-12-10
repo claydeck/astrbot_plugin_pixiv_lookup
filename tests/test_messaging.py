@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+
 import pytest
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     BatchMessageSendError,
@@ -89,11 +91,11 @@ async def test_group_forward_payload_and_message_id():
     assert len(payload["messages"]) == 1
     node = payload["messages"][0]
     assert node["type"] == "node"
-    assert node["data"]["name"] == "Pixiv 查询"
-    assert node["data"]["uin"] == "30003"
+    assert node["data"]["nickname"] == "Pixiv 查询"
+    assert node["data"]["user_id"] == "30003"
     assert node["data"]["content"][0]["data"]["text"] == "信息\n第 1/2 幅"
-    image_url = node["data"]["content"][1]["data"]["file"]
-    assert image_url == "https://i.pixiv.re/image.jpg"
+    image_file = node["data"]["content"][1]["data"]["file"]
+    assert image_file == "base64://" + base64.b64encode(image().data).decode("ascii")
 
 
 @pytest.mark.anyio
@@ -191,29 +193,37 @@ def test_batch_items_are_split_by_raw_image_size():
 
 
 @pytest.mark.anyio
-async def test_batch_forward_and_normal_payloads():
+@pytest.mark.parametrize("group_id", ["10001", ""])
+async def test_batch_forward_and_normal_payloads(group_id):
     sender = OneBotMessageSender()
-    event = FakeEvent()
+    event = FakeEvent(group_id=group_id)
     ids = await sender.send_artworks(
         event,
         "画师信息",
-        [batch_item(label="作品一"), batch_item(label="作品二")],
+        [batch_item(b"image-one", "作品一"), batch_item(b"image-two", "作品二")],
         as_forward=True,
     )
     assert ids == ("987",)
     assert len(event.bot.calls) == 1
     action, payload = event.bot.calls[0]
-    assert action == "send_group_forward_msg"
+    if group_id:
+        assert action == "send_group_forward_msg"
+        assert payload["group_id"] == 10001
+    else:
+        assert action == "send_private_forward_msg"
+        assert payload["user_id"] == 20002
     nodes = payload["messages"]
     assert len(nodes) == 2
     assert all(node["type"] == "node" for node in nodes)
-    assert all(node["data"]["name"] == "Pixiv 查询" for node in nodes)
-    assert all(node["data"]["uin"] == "30003" for node in nodes)
-    for node in nodes:
+    assert all(node["data"]["nickname"] == "Pixiv 查询" for node in nodes)
+    assert all(node["data"]["user_id"] == "30003" for node in nodes)
+    for node, expected in zip(nodes, (b"image-one", b"image-two"), strict=True):
         content = node["data"]["content"]
         assert content[0]["type"] == "text"
         assert content[1]["type"] == "image"
-        assert content[1]["data"]["file"] == "https://i.pixiv.re/image.jpg"
+        file = content[1]["data"]["file"]
+        assert file.startswith("base64://")
+        assert base64.b64decode(file.removeprefix("base64://")) == expected
     first_text = nodes[0]["data"]["content"][0]["data"]["text"]
     second_text = nodes[1]["data"]["content"][0]["data"]["text"]
     assert first_text.startswith("画师信息\n")
@@ -234,7 +244,7 @@ async def test_batch_forward_and_normal_payloads():
 
 
 @pytest.mark.anyio
-async def test_batch_forward_uses_whitelisted_url_and_does_not_retry_timeout():
+async def test_batch_forward_records_action_and_does_not_retry_timeout():
     class TimeoutBot:
         def __init__(self):
             self.calls = []
@@ -245,21 +255,23 @@ async def test_batch_forward_uses_whitelisted_url_and_does_not_retry_timeout():
 
     event = FakeEvent()
     event.bot = TimeoutBot()
-    with pytest.raises(BatchMessageSendError):
+    with pytest.raises(BatchMessageSendError) as error:
         await OneBotMessageSender().send_artworks(
             event,
             "画师信息",
-            [batch_item(label="作品")],
+            [batch_item(label="作品一"), batch_item(label="作品二")],
             as_forward=True,
         )
 
     assert len(event.bot.calls) == 1
-    image_url = event.bot.calls[0][1]["messages"][0]["data"]["content"][1]["data"]["file"]
-    assert image_url == "https://i.pixiv.re/image.jpg"
+    assert error.value.action == "send_group_forward_msg"
+    assert error.value.image_count == 2
+    assert error.value.duration_ms >= 0
+    assert error.value.message_ids == ()
 
 
 @pytest.mark.anyio
-async def test_batch_forward_rejects_untrusted_image_url():
+async def test_batch_normal_rejects_untrusted_image_url():
     from dataclasses import replace
 
     item = batch_item(label="作品")
@@ -269,10 +281,10 @@ async def test_batch_forward_rejects_untrusted_image_url():
         event,
         "画师信息",
         [replace(item, image=unsafe_image)],
-        as_forward=True,
+        as_forward=False,
     )
 
-    image_file = event.bot.calls[0][1]["messages"][0]["data"]["content"][1]["data"]["file"]
+    image_file = event.bot.calls[0][1]["message"][2]["data"]["file"]
     assert image_file.startswith("base64://")
 
 

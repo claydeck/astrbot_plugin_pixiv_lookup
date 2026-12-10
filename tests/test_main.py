@@ -391,6 +391,7 @@ def test_send_error_details_use_sanitized_exception_when_no_onebot_result():
         "wording": "",
     }
     assert _safe_send_error_text("x" * 3000) == "x" * 512
+    assert _safe_send_error_text("error file=base64://cHJpdmF0ZQ==") == "error file=[image]"
 
 
 def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypatch):
@@ -405,7 +406,12 @@ def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypa
     class ActionFailed(Exception):
         result = {"retcode": 1200, "status": "failed", "wording": "图片格式不支持"}
 
-    error = BatchMessageSendError("OneBot 批量发送图片失败")
+    error = BatchMessageSendError(
+        "OneBot 批量发送图片失败",
+        action="send_group_forward_msg",
+        image_count=2,
+        duration_ms=15123,
+    )
     error.__cause__ = ActionFailed()
     plugin._log_batch_send_failure("random", "safe", error)
 
@@ -414,21 +420,28 @@ def test_batch_send_failure_logs_onebot_diagnostics_to_console_and_file(monkeypa
     assert 'wording="图片格式不支持"' in console[0]
     assert "failure_kind=adapter_rejected" in console[0]
     assert "delivery_state=unknown" in console[0]
+    assert "action=send_group_forward_msg image_count=2 duration_ms=15123" in console[0]
     event = next(item for item in file_logs.events if item[1] == "batch_message_send_failed")
     assert event[2]["retcode"] == 1200
     assert event[2]["wording"] == "图片格式不支持"
     assert event[2]["failure_kind"] == "adapter_rejected"
     assert event[2]["delivery_state"] == "unknown"
+    assert event[2]["action"] == "send_group_forward_msg"
+    assert event[2]["image_count"] == 2
 
 
-def test_send_timeout_is_classified_and_user_message_warns_about_unknown_delivery():
+@pytest.mark.parametrize("wording", [
+    "send reply 398 timed out after [id] ms",
+    "OIDB error -1 on 0x11c4_100: OidbSvcTrpcTcp.0x11c4_100 got no reply from QQ within 15 s",
+])
+def test_send_timeout_is_classified_and_user_message_warns_about_unknown_delivery(wording):
     from astrbot_plugin_pixiv_lookup_claydeck.main import _send_failure_kind
 
     class ActionFailed(Exception):
         result = {
             "retcode": 100,
             "status": "failed",
-            "wording": "send reply 398 timed out after [id] ms",
+            "wording": wording,
         }
 
     error = ActionFailed()
@@ -559,6 +572,51 @@ class FakeEvent:
 
     def get_self_id(self):
         return "42"
+
+
+@pytest.mark.anyio
+async def test_random_two_artworks_are_sent_in_one_forward_card():
+    class ForwardBot:
+        def __init__(self):
+            self.calls = []
+
+        async def call_action(self, action, **payload):
+            self.calls.append((action, payload))
+            return {"message_id": 88}
+
+    class OneBotEvent(FakeEvent):
+        def get_platform_name(self):
+            return "aiocqhttp"
+
+        def get_group_id(self):
+            return "10001"
+
+    class RecommendedProvider:
+        async def get_recommended_artworks(self, *, limit):
+            return [replace(make_artwork(), illust_id=illust_id) for illust_id in (100, 101)]
+
+    event = OneBotEvent()
+    event.bot = ForwardBot()
+    plugin = PixivLookupPlugin(object(), {"pixiv_refresh_token": "test-token"})
+    plugin.provider = RecommendedProvider()
+    plugin.image_proxy = FakeProxy()
+
+    results = [result async for result in plugin.pixiv_random(event, "2")]
+
+    assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
+    (action, payload), = event.bot.calls
+    assert action == "send_group_forward_msg"
+    assert payload["group_id"] == 10001
+    nodes = payload["messages"]
+    assert len(nodes) == 2
+    texts = []
+    for node in nodes:
+        assert node["type"] == "node"
+        text, picture = node["data"]["content"]
+        texts.append(text["data"]["text"])
+        assert picture == {"type": "image", "data": {"file": "base64://aW1hZ2U="}}
+    assert any("作品 100，" in text for text in texts)
+    assert any("作品 101，" in text for text in texts)
 
 
 @pytest.mark.anyio
