@@ -5,7 +5,6 @@ from astrbot_plugin_pixiv_lookup_claydeck.formatting import format_artwork_info
 from astrbot_plugin_pixiv_lookup_claydeck.models import (
     Artwork,
     ArtworkPage,
-    DownloadedImage,
     Rating,
 )
 from astrbot_plugin_pixiv_lookup_claydeck.policy import R18ContentPolicy
@@ -26,8 +25,14 @@ def make_artwork(rating: Rating = Rating.SAFE) -> Artwork:
         width=1600,
         height=900,
         pages=(
-            ArtworkPage(1, {"large": "https://i.pximg.net/1.jpg"}),
-            ArtworkPage(2, {"large": "https://i.pximg.net/2.jpg"}),
+            ArtworkPage(
+                1,
+                {"original": "https://i.pximg.net/original-1.jpg", "large": "https://i.pximg.net/1.jpg"},
+            ),
+            ArtworkPage(
+                2,
+                {"original": "https://i.pximg.net/original-2.jpg", "large": "https://i.pximg.net/2.jpg"},
+            ),
         ),
     )
 
@@ -69,19 +74,12 @@ def test_unknown_rating_is_always_blocked():
     assert policy.rejection_reason(make_artwork(Rating.UNKNOWN), True, True)
 
 
-def test_formatting_includes_only_summary_and_proxied_image_url():
-    image = DownloadedImage(
-        b"image",
-        "image/jpeg",
-        "medium",
-        "i.pixiv.nl",
-        "https://i.pximg.net/2.jpg",
-    )
-    assert format_artwork_info(make_artwork(), "风景", image).splitlines() == [
+def test_formatting_includes_summary_and_current_page_original_url():
+    assert format_artwork_info(make_artwork(), "风景", page_index=2).splitlines() == [
         "实际搜索：风景",
         "作品：测试作品",
         "作品 ID：123",
         "作者：作者",
         "标签：风景、原创",
-        "图片地址：https://i.pixiv.re/2.jpg",
+        "图片地址：https://i.pixiv.re/original-2.jpg",
     ]

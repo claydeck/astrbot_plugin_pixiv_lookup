@@ -40,7 +40,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.2.9"
+PLUGIN_VERSION = "v1.3.0"
 DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
@@ -803,10 +803,13 @@ class PixivLookupPlugin(Star):
         )
         return (
             f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助\n\n"
-            f"1. 随机推荐\n"
-            f"格式：{random_command} [数量]（范围 1-{random_limit}，省略时随机发送 1 张）\n"
-            f"说明：从 Pixiv 推荐作品中随机挑选，按当前 UMO 策略筛选分级和屏蔽词，"
-            f"并处理敏感消息撤回。\n\n"
+            f"1. 随机推荐与关键词查询\n"
+            f"格式：{random_command} [数量]（随机推荐，范围 1-{random_limit}）\n"
+            f"      {random_command} <关键词> [数量]（关键词搜索，数量范围 1-{random_limit}）\n"
+            f"说明：不带关键词时从 Pixiv 推荐作品中随机挑选；提供关键词时复用标签搜索规则。"
+            f"均按当前 UMO 策略筛选分级和屏蔽词，并处理敏感消息撤回。\n"
+            f"示例：{random_command} 妄想天使\n"
+            f"      {random_command} 妄想天使 3\n\n"
             f"2. 作品 ID 查询\n"
             f"格式：{artwork} <作品ID> [图片页码]\n"
             f"说明：图片页码从 1 开始，省略时返回第 1 幅。\n"
@@ -851,10 +854,26 @@ class PixivLookupPlugin(Star):
         event: AstrMessageEvent,
         query: GreedyStr = GreedyStr,
     ):
-        """从 Pixiv 推荐作品中随机取图。用法：/p [数量]"""
+        """支持随机取图与关键词搜索。用法：/p [数量] 或 /p <关键词> [数量]"""
 
         event.stop_event()
         raw_query = "" if query is GreedyStr else str(query or "")
+        raw_args = raw_query.strip()
+        if raw_args and not raw_args.isdecimal():
+            match = re.fullmatch(r"(.+?)\s+(\d+)", raw_args)
+            tag_text = raw_args
+            if match:
+                tag_text = match.group(1).strip()
+                count = int(match.group(2))
+                limit = self._random_max_results()
+                if not 1 <= count <= limit:
+                    yield event.plain_result(f"关键词取图数量范围为 1-{limit}。")
+                    return
+                # /p <关键词> <数量> 复用 /pt 的标签搜索，并取当前页前 N 项。
+                tag_text = f"{tag_text} {count} 1"
+            async for result in self.tag_lookup(event, tag_text):
+                yield result
+            return
         try:
             count = parse_random_count(
                 raw_query,
@@ -922,7 +941,7 @@ class PixivLookupPlugin(Star):
                 continue
 
             item = ArtworkMessageItem(
-                info_text=format_artwork_info(artwork, "随机推荐", image),
+                info_text=format_artwork_info(artwork, "随机推荐"),
                 page_text="",
                 image=image,
             )
@@ -1049,7 +1068,7 @@ class PixivLookupPlugin(Star):
                 artwork.pages[page_index - 1],
                 preferred_quality,
             )
-            info_text = format_artwork_info(artwork, f"作品 ID {illust_id}", image)
+            info_text = format_artwork_info(artwork, f"作品 ID {illust_id}", page_index)
             page_text = ""
             message_id = await self.sender.send_artwork(
                 event,
@@ -1255,7 +1274,7 @@ class PixivLookupPlugin(Star):
 
                 page_text = ""
                 item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, f"画师 ID {artist_id}", image),
+                    info_text=format_artwork_info(artwork, f"画师 ID {artist_id}"),
                     page_text=page_text,
                     image=image,
                 )
@@ -1562,7 +1581,7 @@ class PixivLookupPlugin(Star):
 
                 page_text = ""
                 item = ArtworkMessageItem(
-                    info_text=format_artwork_info(artwork, used_word, image),
+                    info_text=format_artwork_info(artwork, used_word),
                     page_text=page_text,
                     image=image,
                 )

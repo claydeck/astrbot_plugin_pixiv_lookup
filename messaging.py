@@ -145,8 +145,8 @@ class OneBotMessageSender:
             if as_forward:
                 self_id = str(event.get_self_id() or "0")
                 content = [
-                    _text_segment(_join_detail(info_text, page_text)),
                     _image_segment(image, inline=True),
+                    _text_segment(_join_detail(info_text, page_text)),
                 ]
                 messages = [self._forward_node(self_id, content)]
                 action = "send_group_forward_msg" if is_group else "send_private_forward_msg"
@@ -158,8 +158,8 @@ class OneBotMessageSender:
                 payload = {
                     target_key: int(target_id),
                     "message": [
-                        _text_segment(_join_detail(info_text, page_text)),
                         _image_segment(image),
+                        _text_segment(_join_detail(info_text, page_text)),
                     ],
                     **routing,
                 }
@@ -237,7 +237,7 @@ class OneBotMessageSender:
                             if index == 0 and chunk_header:
                                 text = chunk_header + "\n" + text
                             messages.append(self._forward_node(self_id, [
-                                _text_segment(text), _image_segment(item.image, inline=True),
+                                _image_segment(item.image, inline=True), _text_segment(text),
                             ]))
                     payload = {target_key: int(target_id), "messages": messages, **routing}
                     segments = [segment for node in messages for segment in node["data"]["content"]]
@@ -248,10 +248,10 @@ class OneBotMessageSender:
                     for item in chunk:
                         message.extend(
                             [
+                                _image_segment(item.image),
                                 _text_segment(
                                     "\n\n" + _join_detail(item.info_text, item.page_text),
                                 ),
-                                _image_segment(item.image),
                             ],
                         )
                     payload = {target_key: int(target_id), "message": message, **routing}

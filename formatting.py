@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from .exceptions import MetadataError
 from .image_proxy import rewrite_image_url
-from .models import Artwork, DownloadedImage
+from .models import Artwork
 
 
 def format_artwork_info(
     artwork: Artwork,
     actual_search: str,
-    image: DownloadedImage,
+    page_index: int = 1,
 ) -> str:
-    """输出精简作品信息及可直接访问的 i.pixiv.re 图片地址。"""
+    """输出精简作品信息及当前页面的 i.pixiv.re 原图地址。"""
 
     lines = [
         f"实际搜索：{actual_search}",
@@ -25,8 +25,11 @@ def format_artwork_info(
         if len(tag_text) > 400:
             tag_text = tag_text[:397] + "..."
         lines.append(f"标签：{tag_text}")
+    original_url = ""
+    if 1 <= page_index <= len(artwork.pages):
+        original_url = artwork.pages[page_index - 1].urls.get("original", "")
     try:
-        image_url = rewrite_image_url(image.source_url, "i.pixiv.re")
+        image_url = rewrite_image_url(original_url, "i.pixiv.re")
     except MetadataError:
         image_url = ""
     if image_url:

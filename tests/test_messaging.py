@@ -93,8 +93,8 @@ async def test_group_forward_payload_and_message_id():
     assert node["type"] == "node"
     assert node["data"]["nickname"] == "Pixiv 查询"
     assert node["data"]["user_id"] == "30003"
-    assert node["data"]["content"][0]["data"]["text"] == "信息\n第 1/2 幅"
-    image_file = node["data"]["content"][1]["data"]["file"]
+    image_file = node["data"]["content"][0]["data"]["file"]
+    assert node["data"]["content"][1]["data"]["text"] == "信息\n第 1/2 幅"
     assert image_file == "base64://" + base64.b64encode(image().data).decode("ascii")
 
 
@@ -107,7 +107,8 @@ async def test_private_normal_payload():
     action, payload = event.bot.calls[0]
     assert action == "send_private_msg"
     assert payload["user_id"] == 20002
-    assert payload["message"][0]["data"]["text"] == "信息\n第 1/1 幅"
+    assert payload["message"][0]["type"] == "image"
+    assert payload["message"][1]["data"]["text"] == "信息\n第 1/1 幅"
 
 
 @pytest.mark.anyio
@@ -219,13 +220,13 @@ async def test_batch_forward_and_normal_payloads(group_id):
     assert all(node["data"]["user_id"] == "30003" for node in nodes)
     for node, expected in zip(nodes, (b"image-one", b"image-two"), strict=True):
         content = node["data"]["content"]
-        assert content[0]["type"] == "text"
-        assert content[1]["type"] == "image"
-        file = content[1]["data"]["file"]
+        assert content[0]["type"] == "image"
+        assert content[1]["type"] == "text"
+        file = content[0]["data"]["file"]
         assert file.startswith("base64://")
         assert base64.b64decode(file.removeprefix("base64://")) == expected
-    first_text = nodes[0]["data"]["content"][0]["data"]["text"]
-    second_text = nodes[1]["data"]["content"][0]["data"]["text"]
+    first_text = nodes[0]["data"]["content"][1]["data"]["text"]
+    second_text = nodes[1]["data"]["content"][1]["data"]["text"]
     assert first_text.startswith("画师信息\n")
     assert "作品一" in first_text
     assert "作品二" in second_text
@@ -240,7 +241,8 @@ async def test_batch_forward_and_normal_payloads(group_id):
     action, payload = private_event.bot.calls[0]
     assert action == "send_private_msg"
     assert payload["message"][0]["data"]["text"] == "画师信息"
-    assert payload["message"][2]["type"] == "image"
+    assert payload["message"][1]["type"] == "image"
+    assert payload["message"][2]["type"] == "text"
 
 
 @pytest.mark.anyio
@@ -308,7 +310,7 @@ async def test_batch_normal_rejects_untrusted_image_url():
         as_forward=False,
     )
 
-    image_file = event.bot.calls[0][1]["message"][2]["data"]["file"]
+    image_file = event.bot.calls[0][1]["message"][1]["data"]["file"]
     assert image_file.startswith("base64://")
 
 

@@ -770,7 +770,8 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert len(results) == 1
     help_text = results[0]
     assert f"Pixiv 查询 {PLUGIN_VERSION} 指令帮助" in help_text
-    assert "/random [数量]（范围 1-3，省略时随机发送 1 张）" in help_text
+    assert "/random [数量]（随机推荐，范围 1-3）" in help_text
+    assert "/random <关键词> [数量]（关键词搜索，数量范围 1-3）" in help_text
     assert "/pixiv <作品ID> [图片页码]" in help_text
     assert "/artist <画师ID> [数量或排名] [1|0]" in help_text
     assert "当前上限为 15" in help_text

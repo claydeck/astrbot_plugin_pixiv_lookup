@@ -128,18 +128,18 @@
     }
   },
   "random_query": {
-    "description": "/p 随机推荐",
+    "description": "/p 随机推荐与关键词查询",
     "type": "object",
-    "hint": "配置随机推荐命令和单次请求数量上限。作品分级和屏蔽词按当前 UMO 策略执行。",
+    "hint": "配置随机推荐与关键词查询命令和单次请求数量上限。作品分级和屏蔽词按当前 UMO 策略执行。",
     "items": {
       "random_command_name": {
-        "description": "随机推荐命令",
+        "description": "随机推荐与关键词查询命令",
         "type": "string",
         "default": "p",
         "hint": "可填写 p 或 /p，不能使用固定命令 phelp，也不能与其他查询命令同名。"
       },
       "random_max_results": {
-        "description": "随机推荐单次请求上限",
+        "description": "随机推荐或关键词取图单次请求上限",
         "type": "int",
         "default": 10,
         "slider": {
