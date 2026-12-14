@@ -714,7 +714,7 @@ async def test_p_sends_mixed_link_and_image_in_one_recalled_card(monkeypatch, qu
 
     results = [result async for result in plugin.pixiv_random(event, query)]
 
-    assert results == (["随机推荐请求 2 张，已确认发送 2 张。"] if query == "2" else [])
+    assert results == []
     assert plugin.image_proxy.calls == [(1, "large")]
     (action, payload), = event.calls
     assert action == "send_group_forward_msg"
@@ -812,7 +812,7 @@ async def test_random_recallable_artworks_are_sent_in_one_forward_card(monkeypat
     else:
         assert plugin.recall_manager.calls[0][1] == "88"
         assert "stage=confirmed" in outcome
-        assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
+        assert results == []
     (action, payload), = event.bot.calls
     assert action == "send_group_forward_msg"
     assert payload["group_id"] == 10001
@@ -854,7 +854,7 @@ async def test_random_mixed_ratings_send_once_and_recall_the_whole_card(monkeypa
 
     results = [item async for item in plugin.pixiv_random(Event(), "2")]
 
-    assert results == ["随机推荐请求 2 张，已确认发送 2 张。"]
+    assert results == []
     assert len(plugin.sender.batch_calls) == 1
     header, items, as_forward = plugin.sender.batch_calls[0]
     assert "敏感随机作品" in header
@@ -959,6 +959,38 @@ async def test_phelp_lists_all_commands_formats_and_active_custom_names():
     assert '/tag "black hair"' in help_text
     assert "/phelp" in help_text
     assert "/pixiv <作品ID> <图片页码>" in help_text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", []),
+        ("2", ["随机推荐请求 2 张，已确认发送 1 张。 分级或屏蔽词规则跳过 1 张。"]),
+    ],
+)
+async def test_random_reports_filtered_candidates_only_if_short(monkeypatch, query, expected):
+    monkeypatch.setattr(random, "shuffle", lambda _: None)
+
+    class RecommendedProvider:
+        async def get_recommended_artworks(self, *, limit):
+            return [replace(make_artwork(Rating.R18), illust_id=301), make_artwork()]
+
+    event = RecordingOneBotEvent()
+    plugin = PixivLookupPlugin(
+        object(),
+        {"pixiv_refresh_token": "test-token", "send_as_forward": False},
+    )
+    plugin.provider = RecommendedProvider()
+    plugin.image_proxy = FakeProxy()
+    plugin.sender = FakeSender()
+
+    results = [result async for result in plugin.pixiv_random(event, query)]
+
+    assert results == expected
+    (_, items, _), = plugin.sender.batch_calls
+    assert len(items) == 1
+    assert "作品 ID：123" in items[0].info_text
 
 
 @pytest.mark.anyio

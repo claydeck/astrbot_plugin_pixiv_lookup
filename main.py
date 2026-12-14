@@ -41,7 +41,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.4.2"
+PLUGIN_VERSION = "v1.4.3"
 DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"
@@ -938,7 +938,6 @@ class PixivLookupPlugin(Star):
         blocked = 0
         download_failed = 0
         image_link_failed = 0
-        metadata_failed = 0
         for artwork in candidates:
             if artwork.artwork_type.casefold() == "manga":
                 continue
@@ -1019,6 +1018,9 @@ class PixivLookupPlugin(Star):
             if has_sensitive and message_ids:
                 await self._schedule_recalls(event, message_ids)
 
+        if not problems and sent + framework_items == count:
+            return
+
         skipped = []
         if blocked:
             skipped.append(f"分级或屏蔽词规则跳过 {blocked} 张")
@@ -1027,11 +1029,7 @@ class PixivLookupPlugin(Star):
         if image_link_failed:
             skipped.append(f"敏感作品反代链接缺失或无效，已停止发送 {image_link_failed} 张")
         if len(all_items) < count and not skipped:
-            metadata_failed = max(0, count - len(all_items))
-            if metadata_failed:
-                skipped.append("推荐列表中可发送作品不足")
-        if framework_items == count and not skipped and not problems:
-            return
+            skipped.append("推荐列表中可发送作品不足")
         summary = f"随机推荐请求 {count} 张，已确认发送 {sent} 张。"
         if framework_items:
             summary += f" 已交给 AstrBot 合并转发 {framework_items} 张。"
