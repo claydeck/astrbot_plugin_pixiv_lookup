@@ -41,7 +41,7 @@ from .storage import PluginLogManager
 from .tag_search import BuiltinTagAliasProvider, TagSearchQuery, parse_tag_command_args
 
 PLUGIN_NAME = "astrbot_plugin_pixiv_lookup_claydeck"
-PLUGIN_VERSION = "v1.4.3"
+PLUGIN_VERSION = "v1.4.4"
 DEFAULT_RANDOM_COMMAND = "p"
 DEFAULT_COMMAND = "pi"
 DEFAULT_ARTIST_COMMAND = "pa"

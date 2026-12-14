@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from html import unescape
 from html.parser import HTMLParser
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from pixivpy_async import AppPixivAPI
 
 from .exceptions import (
     ArtistNotFoundError,
@@ -306,11 +309,6 @@ class PixivProvider:
                     return self._api
                 await self._login(self._api, initial=False)
                 return self._api
-
-            try:
-                from pixivpy_async import AppPixivAPI
-            except ImportError as exc:
-                raise ConfigurationError("缺少 pixivpy-async 依赖") from exc
 
             kwargs: dict[str, object] = {}
             if self.api_proxy:

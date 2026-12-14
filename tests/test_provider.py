@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import types
+from importlib.util import module_from_spec, spec_from_file_location
 
 import pytest
+from astrbot_plugin_pixiv_lookup_claydeck import provider as provider_module
 from astrbot_plugin_pixiv_lookup_claydeck.exceptions import (
     ArtistNotFoundError,
     ArtworkNotFoundError,
@@ -115,6 +116,19 @@ def test_caption_has_length_limit():
     assert clean_caption("a" * 1000, limit=20) == "a" * 19 + "..."
 
 
+def test_provider_import_exposes_missing_dependency_for_astrbot(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pixivpy_async", None)
+    spec = spec_from_file_location(
+        f"{provider_module.__package__}._provider_dependency_check", provider_module.__file__
+    )
+    assert spec is not None and spec.loader is not None
+
+    with pytest.raises(ModuleNotFoundError) as error:
+        spec.loader.exec_module(module_from_spec(spec))
+
+    assert error.value.name == "pixivpy_async"
+
+
 @pytest.mark.anyio
 async def test_provider_login_detail_proxy_and_close(monkeypatch):
     instances = []
@@ -135,9 +149,7 @@ async def test_provider_login_detail_proxy_and_close(monkeypatch):
         async def close(self):
             self.closed = True
 
-    module = types.ModuleType("pixivpy_async")
-    module.AppPixivAPI = FakeAPI
-    monkeypatch.setitem(sys.modules, "pixivpy_async", module)
+    monkeypatch.setattr(provider_module, "AppPixivAPI", FakeAPI)
 
     provider = PixivProvider("secret-token", "http://127.0.0.1:7890", 1)
     artwork = await provider.get_artwork(765)
@@ -151,7 +163,7 @@ async def test_provider_login_detail_proxy_and_close(monkeypatch):
 @pytest.mark.anyio
 async def test_provider_refreshes_token_before_expiry_and_persists_rotation(monkeypatch):
     now = [100.0]
-    monkeypatch.setattr("astrbot_plugin_pixiv_lookup_claydeck.provider.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(provider_module.time, "monotonic", lambda: now[0])
     persisted = []
 
     class RefreshAPI:
@@ -179,13 +191,10 @@ async def test_provider_refreshes_token_before_expiry_and_persists_rotation(monk
 
 
 @pytest.mark.anyio
-async def test_provider_requires_token_and_valid_http_proxy(monkeypatch):
+async def test_provider_requires_token_and_valid_http_proxy():
     with pytest.raises(ConfigurationError):
         await PixivProvider("", "", 1).get_artwork(1)
 
-    module = types.ModuleType("pixivpy_async")
-    module.AppPixivAPI = lambda **kwargs: object()
-    monkeypatch.setitem(sys.modules, "pixivpy_async", module)
     with pytest.raises(ConfigurationError, match="http"):
         await PixivProvider("token", "socks5://127.0.0.1:1080", 1).get_artwork(1)
 
